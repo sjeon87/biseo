@@ -165,11 +165,19 @@ class _RedirectCheckResult:
     has_tmp_write: bool = False
 
 
+def _is_shell_wrapper_flags(flag: str) -> bool:
+    """Return True for a short shell flag cluster with `-c` plus only `-l`/`-i` modifiers."""
+    if not flag.startswith("-") or len(flag) < 2:
+        return False
+    letters = flag[1:]
+    return letters.count("c") == 1 and all(ch in "lic" for ch in letters)
+
+
 def normalize_shell_command(raw: Any) -> str:
-    """Unwrap a single non-nested shell wrapper like `/bin/zsh -lc 'cmd'` safely."""
+    """Unwrap a single non-nested shell wrapper like `/bin/zsh -lc 'cmd'` or `zsh -ic 'cmd'` safely."""
     if isinstance(raw, list):
         parts = [str(x) for x in raw]
-        if len(parts) == 3 and parts[0] in _SHELL_WRAPPERS and parts[1] in ("-c", "-lc", "-cl"):
+        if len(parts) == 3 and parts[0] in _SHELL_WRAPPERS and _is_shell_wrapper_flags(parts[1]):
             return parts[2].strip()
         return shlex.join(parts).strip()
     text = str(raw or "").strip()
@@ -179,7 +187,7 @@ def normalize_shell_command(raw: Any) -> str:
         tokens = shlex.split(text)
     except ValueError:
         return text
-    if len(tokens) == 3 and tokens[0] in _SHELL_WRAPPERS and tokens[1] in ("-c", "-lc", "-cl"):
+    if len(tokens) == 3 and tokens[0] in _SHELL_WRAPPERS and _is_shell_wrapper_flags(tokens[1]):
         return tokens[2].strip()
     return text
 

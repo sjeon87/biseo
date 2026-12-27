@@ -2129,6 +2129,9 @@ def test_safe_leading_env_assignments_parsing_and_shell_parity(tmp_path: Path) -
         ("PYTHONUNBUFFERED", "1"),
         ("PYTHONUTF8", "1"),
         ("GIT_TERMINAL_PROMPT", "0"),
+        ("SSL_CERT_FILE", "/etc/ssl/cert.pem"),
+        ("SSL_CERT_FILE", "/opt/homebrew/etc/ca-certificates/cert.pem"),
+        ("SSL_CERT_FILE", "~/certs/ca-bundle.crt"),
     ):
         assert is_safe_env_assignment(name, val) is True, f"Expected safe env: {name}={val!r}"
 
@@ -2161,6 +2164,14 @@ def test_safe_leading_env_assignments_parsing_and_shell_parity(tmp_path: Path) -
         ("BASH_ENV", "/tmp/evil.sh"),
         ("HOME", "/tmp/fake"),
         ("FOO", "bar"),
+        ("SSL_CERT_FILE", ""),
+        ("SSL_CERT_FILE", "relative.pem"),
+        ("SSL_CERT_FILE", "/etc/ssl/../cert.pem"),
+        ("SSL_CERT_FILE", "/etc/ssl/cert.pem;id"),
+        ("SSL_CERT_FILE", "/etc/ssl/cer tem.pem"),
+        ("SSL_CERT_FILE", "/etc/ssl/cert.pem\n"),
+        ("SSL_CERT_FILE", "$(cat /etc/hosts)"),
+        ("SSL_CERT_FILE", "~user/cert.pem"),
     ):
         assert is_safe_env_assignment(name, val) is False, f"Expected unsafe env: {name}={val!r}"
 
@@ -2552,6 +2563,149 @@ def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Pat
         assert hint == "Git 커밋"
     finally:
         store.close()
+
+
+def test_policy_ssl_cert_file_and_interactive_wrapper_allowlist_guards(tmp_path: Path) -> None:
+    """SSL_CERT_FILE env prefixes and `-ic` shell wrappers resolve to saved shell_prefix rules safely."""
+    home = tmp_path / "biseo"
+    ws = home / "workspace"
+    (ws / "memory").mkdir(parents=True)
+    scripts = ws / "scripts"
+    scripts.mkdir()
+    script = scripts / "asset_ledger.py"
+    script.write_text("# dummy\n", encoding="utf-8")
+    store = BiseoStore(home / "biseo.db")
+    try:
+        engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
+        ssl_cmd = f"SSL_CERT_FILE=/etc/ssl/cert.pem python3 {script} POST /transactions --json '{{\"x\": 1}}'"
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args={"CommandLine": ssl_cmd},
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+        spec = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": ssl_cmd},
+            trust=TrustLevel.TRUSTED,
+        )
+        assert spec is not None
+        assert spec.rule_type == "shell_prefix"
+        assert spec.pattern == f"python3 {script}"
+        assert spec.trust_scope == "trusted"
+        # An untrusted-turn derivation stores the same prefix with trust_scope="any"
+        spec_any = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": ssl_cmd},
+            trust=TrustLevel.UNTRUSTED,
+        )
+        assert spec_any is not None and spec_any.pattern == spec.pattern and spec_any.trust_scope == "any"
+        store.add_allowlist_rule(
+            rule_type=spec_any.rule_type,
+            pattern=spec_any.pattern,
+            trust_scope=spec_any.trust_scope,
+            label=spec_any.label,
+        )
+        for trust in (TrustLevel.TRUSTED, TrustLevel.UNTRUSTED):
+            assert (
+                engine.evaluate(
+                    lane="main",
+                    tool_name="run_command",
+                    tool_args={"CommandLine": ssl_cmd},
+                    turn=_turn(trust, "android_chat"),
+                    kill_switch=False,
+                ).action
+                == "auto_approve"
+            )
+        assert parse_safe_single_command(f"SSL_CERT_FILE=/etc/ssl/cert.pem python3 {script}") == [
+            "python3",
+            str(script),
+        ]
+
+        # Unsafe SSL_CERT_FILE values must not parse or match the saved rule
+        for bad_ssl in (
+            f"SSL_CERT_FILE=relative.pem python3 {script} --x 1",
+            f"SSL_CERT_FILE=/etc/ssl/../cert.pem python3 {script} --x 1",
+            f"SSL_CERT_FILE=/etc/ssl/cert.pem;id python3 {script} --x 1",
+            f"SSL_CERT_FILE=$(cat /etc/hosts) python3 {script} --x 1",
+        ):
+            assert (
+                engine.evaluate(
+                    lane="main",
+                    tool_name="run_command",
+                    tool_args={"CommandLine": bad_ssl},
+                    turn=_turn(TrustLevel.TRUSTED),
+                    kill_switch=False,
+                ).action
+                == "ask"
+            ), f"Must not auto-approve unsafe SSL_CERT_FILE command: {bad_ssl}"
+            assert (
+                engine.derive_allowlist_rule(
+                    tool_name="run_command",
+                    tool_args={"CommandLine": bad_ssl},
+                    trust=TrustLevel.TRUSTED,
+                )
+                is None
+            )
+
+        # `zsh -ic 'agy usage'` unwraps to the saved `agy usage` shell_prefix rule
+        store.add_allowlist_rule(
+            rule_type="shell_prefix",
+            pattern="agy usage",
+            trust_scope="trusted",
+            label="셸 명령 (agy usage)",
+        )
+        agy_cmd = "zsh -ic 'agy usage'"
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="commandExecution",
+                tool_args={"command": agy_cmd},
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "auto_approve"
+        )
+        # The trusted-scoped rule does not cover untrusted turns
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="commandExecution",
+                tool_args={"command": agy_cmd},
+                turn=_turn(TrustLevel.UNTRUSTED, "email"),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+        # Unrecognized flag clusters stay unwrapped
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="commandExecution",
+                tool_args={"command": "zsh -icx 'agy usage'"},
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+        # Sensitive paths inside the unwrapped command are still blocked
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="commandExecution",
+                tool_args={"command": f"zsh -ic 'cat {home}/.env'"},
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "deny"
+        )
+    finally:
+        store.close()
+
 
 
 def test_hook_server_safe_env_prefix_roundtrip(tmp_path: Path) -> None:

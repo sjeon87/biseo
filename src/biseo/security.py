@@ -86,6 +86,7 @@ _SAFE_BOOL_VALUE_RE = re.compile(r"\A(?:0|1|true|false)\Z", re.IGNORECASE)
 _SAFE_COLOR_VALUE_RE = re.compile(r"\A(?:0|1|2|3|true|false)\Z", re.IGNORECASE)
 _SAFE_ZERO_ONE_RE = re.compile(r"\A[01]\Z")
 _SAFE_DIM_VALUE_RE = re.compile(r"\A[1-9][0-9]{0,3}\Z")
+_SAFE_CERT_FILE_PATH_RE = re.compile(r"\A(?:/|~/)[A-Za-z0-9._+@-]+(?:/[A-Za-z0-9._+@-]+)*\Z")
 
 _SAFE_LOCALE_ENV_VARS: frozenset[str] = frozenset(
     {
@@ -127,6 +128,11 @@ def is_safe_env_assignment(name: str, value: str) -> bool:
             bool(_SAFE_TZ_VALUE_RE.match(value))
             and "//" not in value
             and not value.endswith("/")
+        )
+    if name == "SSL_CERT_FILE":
+        return (
+            bool(_SAFE_CERT_FILE_PATH_RE.match(value))
+            and ".." not in value.split("/")
         )
     if name in _SAFE_LOCALE_ENV_VARS:
         return bool(_SAFE_LOCALE_VALUE_RE.match(value)) and ".." not in value

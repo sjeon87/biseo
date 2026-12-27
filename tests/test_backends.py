@@ -299,7 +299,13 @@ def test_cross_backend_policy_engine(tmp_path: Path) -> None:
 
     # Codex shell wrapper unwrapping & multi-path fileChange
     assert normalize_shell_command("/bin/zsh -lc 'himalaya envelope list'") == "himalaya envelope list"
+    assert normalize_shell_command("/bin/zsh -ic 'himalaya envelope list'") == "himalaya envelope list"
+    assert normalize_shell_command("zsh -ci 'himalaya envelope list'") == "himalaya envelope list"
+    assert normalize_shell_command("/bin/zsh -lic 'himalaya envelope list'") == "himalaya envelope list"
+    assert normalize_shell_command(["/bin/zsh", "-ic", "himalaya envelope list"]) == "himalaya envelope list"
+    assert normalize_shell_command("/bin/zsh -x 'himalaya envelope list'") == "/bin/zsh -x 'himalaya envelope list'"
     assert engine.evaluate(lane="main", tool_name="commandExecution", tool_args={"command": "/bin/zsh -lc 'himalaya envelope list'"}, turn=_turn(TrustLevel.UNTRUSTED, "email"), kill_switch=False).action == "auto_approve"
+    assert engine.evaluate(lane="main", tool_name="commandExecution", tool_args={"command": "/bin/zsh -ic 'himalaya envelope list'"}, turn=_turn(TrustLevel.UNTRUSTED, "email"), kill_switch=False).action == "auto_approve"
     assert engine.evaluate(lane="main", tool_name="commandExecution", tool_args={"command": "/bin/zsh -lc 'echo x > out.txt'"}, turn=_turn(TrustLevel.TRUSTED), kill_switch=False).action == "ask"
     assert engine.evaluate(lane="main", tool_name="commandExecution", tool_args={"command": f"/bin/zsh -lc 'cat {home}/.env'"}, turn=_turn(TrustLevel.TRUSTED), kill_switch=False).action == "deny"
     assert engine.evaluate(lane="main", tool_name="fileChange", tool_args={"paths": ["memory/MEMORY.md"]}, turn=_turn(TrustLevel.TRUSTED), kill_switch=False, cwd=ws).action == "auto_approve"
