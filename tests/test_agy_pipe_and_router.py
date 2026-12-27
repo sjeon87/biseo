@@ -9,13 +9,13 @@ from pathlib import Path
 import stat
 import sys
 
-from agy_pulse.agy_pipe import AgyPipeWorker
-from agy_pulse.config import PulseConfig
-from agy_pulse.router import EventRouter, format_triage_prompt, is_quiet_hours, parse_triage_result
-from agy_pulse.store import PulseStore
-from agy_pulse.telegram import TelegramClient
-from agy_pulse.types import ActiveTurnContext, Event, Priority, TriageAction, TrustLevel
-from agy_pulse.workspace import ensure_workspaces, load_triage_memory_text
+from biseo.agy_pipe import AgyPipeWorker
+from biseo.config import BiseoConfig
+from biseo.router import EventRouter, format_triage_prompt, is_quiet_hours, parse_triage_result
+from biseo.store import BiseoStore
+from biseo.telegram import TelegramClient
+from biseo.types import ActiveTurnContext, Event, Priority, TriageAction, TrustLevel
+from biseo.workspace import ensure_workspaces, load_triage_memory_text
 
 FAKE_AGY_SCRIPT = f"""#!{sys.executable}
 import json, os, sys
@@ -26,7 +26,7 @@ for i, a in enumerate(args):
     if a == "--conversation" and i + 1 < len(args):
         conv_id = args[i + 1]
 
-lane = os.environ.get("AGY_PULSE_LANE", "main")
+lane = os.environ.get("BISEO_LANE", "main")
 print(json.dumps({{"event": "init", "conversation_id": conv_id, "init": {{"cwd": os.getcwd()}}}}), flush=True)
 
 turns = 0
@@ -119,13 +119,13 @@ def test_parse_triage_result_variants() -> None:
 def test_pipe_persistence_and_router_4way_triage(tmp_path: Path) -> None:
     async def _run() -> None:
         fake_bin = _make_fake_agy(tmp_path)
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.binary = str(fake_bin)
         cfg.agy.rollover_max_turns = 10
         cfg.telegram.chat_id = "chat1"
 
         main_ws, triage_ws, settings_path = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         tg = FakeTelegram(cfg.telegram, store=store, attachments_dir=main_ws / "inbox" / "attachments")
 
         main_pipe = AgyPipeWorker(
@@ -222,7 +222,7 @@ def test_quiet_hours_overnight_wrap() -> None:
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    cfg = PulseConfig()
+    cfg = BiseoConfig()
     cfg.router.quiet_hours_enabled = True
     cfg.router.quiet_hours_start = "23:00"
     cfg.router.quiet_hours_end = "07:30"
@@ -234,7 +234,7 @@ def test_quiet_hours_overnight_wrap() -> None:
 
 
 def test_agy_pipe_build_argv_sandbox_and_skip_permissions(tmp_path: Path) -> None:
-    cfg = PulseConfig(home_dir=tmp_path / "pulse")
+    cfg = BiseoConfig(home_dir=tmp_path / "biseo")
     main_ws, triage_ws, settings_path = ensure_workspaces(cfg)
 
     # Default main (sandbox=False, mode=auto): disables agy internal sandbox/classifier so PreToolUse is sole gate
@@ -335,12 +335,12 @@ for line in sys.stdin:
         fake_bin.write_text(empty_err_script, encoding="utf-8")
         os.chmod(fake_bin, stat.S_IRWXU)
 
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.binary = str(fake_bin)
         cfg.telegram.chat_id = "chat1"
 
         main_ws, _, settings_path = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         tg = FakeTelegram(cfg.telegram, store=store, attachments_dir=main_ws / "inbox" / "attachments")
         main_pipe = AgyPipeWorker(
             lane="main",
@@ -382,7 +382,7 @@ def test_triage_loads_workspace_memory_and_rotates_on_rule_change(tmp_path: Path
 import json, os, sys
 
 conv_id = "conv-mem-triage"
-lane = os.environ.get("AGY_PULSE_LANE", "main")
+lane = os.environ.get("BISEO_LANE", "main")
 print(json.dumps({{"event": "init", "conversation_id": conv_id}}), flush=True)
 
 turns = 0
@@ -431,7 +431,7 @@ for line in sys.stdin:
         fake_bin.write_text(rule_aware_script, encoding="utf-8")
         os.chmod(fake_bin, stat.S_IRWXU)
 
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.binary = str(fake_bin)
         cfg.telegram.chat_id = "chat1"
 
@@ -447,7 +447,7 @@ for line in sys.stdin:
         )
         assert "<user_memory>" not in format_triage_prompt(ev_sample, "Asia/Seoul", memory_text="")
 
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         tg = FakeTelegram(cfg.telegram, store=store, attachments_dir=main_ws / "inbox" / "attachments")
         main_pipe = AgyPipeWorker(
             lane="main",
@@ -531,7 +531,7 @@ for line in sys.stdin:
 
 
 def test_router_delivers_proactive_to_android_when_telegram_fails(tmp_path: Path) -> None:
-    from agy_pulse.telegram import TelegramError
+    from biseo.telegram import TelegramError
 
     class FailingTelegram(TelegramClient):
         @property
@@ -557,14 +557,14 @@ def test_router_delivers_proactive_to_android_when_telegram_fails(tmp_path: Path
 
     async def _run() -> None:
         fake_bin = _make_fake_agy(tmp_path)
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.binary = str(fake_bin)
         cfg.telegram.chat_id = "chat1"
         cfg.android.enabled = True
         cfg.android.push_proactive_to_android = True
 
         main_ws, triage_ws, settings_path = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         tg = FailingTelegram(cfg.telegram, store=store, attachments_dir=main_ws / "inbox" / "attachments")
         android = FakeAndroidSensor()
 
@@ -699,10 +699,10 @@ def test_quiet_hours_digest_vs_silent_mode_and_kv_persistence(tmp_path: Path, mo
             return None
 
     async def _run() -> None:
-        monkeypatch.setattr("agy_pulse.router.is_quiet_hours", lambda cfg, now=None: bool(cfg.router.quiet_hours_enabled))
+        monkeypatch.setattr("biseo.router.is_quiet_hours", lambda cfg, now=None: bool(cfg.router.quiet_hours_enabled))
 
         fake_bin = _make_fake_agy(tmp_path)
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.binary = str(fake_bin)
         cfg.telegram.chat_id = "chat1"
         cfg.android.enabled = True
@@ -713,7 +713,7 @@ def test_quiet_hours_digest_vs_silent_mode_and_kv_persistence(tmp_path: Path, mo
         cfg.router.quiet_hours_mode = "digest"
 
         main_ws, triage_ws, settings_path = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         tg = RecordingTelegram(cfg.telegram, store=store, attachments_dir=main_ws / "inbox" / "attachments")
         android = FakeAndroidSensor()
 
@@ -808,8 +808,8 @@ def test_quiet_hours_digest_vs_silent_mode_and_kv_persistence(tmp_path: Path, mo
             assert out_chat
             assert android.published[-1].get("silent", False) is False
 
-            # 4. Reloading EventRouter from a fresh PulseConfig restores persisted quiet hours from KV
-            cfg_reloaded = PulseConfig(home_dir=tmp_path / "pulse")
+            # 4. Reloading EventRouter from a fresh BiseoConfig restores persisted quiet hours from KV
+            cfg_reloaded = BiseoConfig(home_dir=tmp_path / "biseo")
             cfg_reloaded.router.quiet_hours_enabled = False
             cfg_reloaded.router.quiet_hours_start = "23:00"
             cfg_reloaded.router.quiet_hours_end = "07:30"
@@ -883,12 +883,12 @@ for line in sys.stdin:
         fake_bin.write_text(hangable_script, encoding="utf-8")
         os.chmod(fake_bin, stat.S_IRWXU)
 
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.binary = str(fake_bin)
         cfg.telegram.chat_id = "chat1"
 
         main_ws, _, settings_path = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         tg = FakeTelegram(cfg.telegram, store=store, attachments_dir=main_ws / "inbox" / "attachments")
         main_pipe = AgyPipeWorker(
             lane="main",

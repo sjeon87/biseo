@@ -11,10 +11,10 @@ import sys
 
 import pytest
 
-from agy_pulse.config import PolicyConfig, PulseConfig
-from agy_pulse.hook_server import HookServer
-from agy_pulse.policy import PolicyEngine, build_approval_request_reason
-from agy_pulse.security import (
+from biseo.config import PolicyConfig, BiseoConfig
+from biseo.hook_server import HookServer
+from biseo.policy import PolicyEngine, build_approval_request_reason
+from biseo.security import (
     SafeShellRedirect,
     is_safe_env_assignment,
     parse_safe_compound_command,
@@ -22,9 +22,9 @@ from agy_pulse.security import (
     redact_secrets,
     resolve_redirect_path,
 )
-from agy_pulse.store import PulseStore
-from agy_pulse.types import ActiveTurnContext, ApprovalRequest, TrustLevel
-from agy_pulse.workspace import ensure_workspaces
+from biseo.store import BiseoStore
+from biseo.types import ActiveTurnContext, ApprovalRequest, TrustLevel
+from biseo.workspace import ensure_workspaces
 
 
 def _turn(trust: TrustLevel, source: str = "telegram") -> ActiveTurnContext:
@@ -84,11 +84,11 @@ def test_policy_hybrid_rules(tmp_path: Path) -> None:
 
     # Self-schedule: trusted -> auto_approve, untrusted -> ask
     assert (
-        engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'agy-pulse schedule add --in 30m "check"'}, turn=_turn(TrustLevel.TRUSTED), kill_switch=False).action
+        engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'biseo schedule add --in 30m "check"'}, turn=_turn(TrustLevel.TRUSTED), kill_switch=False).action
         == "auto_approve"
     )
     assert (
-        engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'agy-pulse schedule add --in 30m "check"'}, turn=_turn(TrustLevel.UNTRUSTED, "email"), kill_switch=False).action
+        engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'biseo schedule add --in 30m "check"'}, turn=_turn(TrustLevel.UNTRUSTED, "email"), kill_switch=False).action
         == "ask"
     )
 
@@ -114,9 +114,9 @@ def test_secret_redaction() -> None:
 
 def test_hook_server_and_scripts_end_to_end(tmp_path: Path) -> None:
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         main_ws, _, _ = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         policy = PolicyEngine(cfg.policy, home_dir=cfg.home_dir, workspace_dir=main_ws)
 
         seen_requests: list[ApprovalRequest] = []
@@ -144,8 +144,8 @@ def test_hook_server_and_scripts_end_to_end(tmp_path: Path) -> None:
             post_script = main_ws / ".agents" / "hooks" / "post_tool.py"
 
             env = dict(os.environ)
-            env["AGY_PULSE_SOCKET"] = str(cfg.socket_path)
-            env["AGY_PULSE_LANE"] = "main"
+            env["BISEO_SOCKET"] = str(cfg.socket_path)
+            env["BISEO_LANE"] = "main"
 
             # 1. Interactive approval triggered by untrusted email shell command -> approved!
             payload = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "himalaya message write"}}})
@@ -164,13 +164,13 @@ def test_hook_server_and_scripts_end_to_end(tmp_path: Path) -> None:
             assert wait_events == ["start:main", "end:main"]
 
             # 2. Fail-closed when socket is broken
-            bad_env = dict(env, AGY_PULSE_SOCKET=str(tmp_path / "missing.sock"))
+            bad_env = dict(env, BISEO_SOCKET=str(tmp_path / "missing.sock"))
             res = subprocess.run([sys.executable, str(pre_script)], input=payload, text=True, capture_output=True, env=bad_env, check=False)
             assert res.returncode == 0
             assert json.loads(res.stdout)["decision"] == "deny"
 
-            # 3. Passthrough when AGY_PULSE_SOCKET is unset (manual interactive agy)
-            manual_env = {k: v for k, v in os.environ.items() if k != "AGY_PULSE_SOCKET"}
+            # 3. Passthrough when BISEO_SOCKET is unset (manual interactive agy)
+            manual_env = {k: v for k, v in os.environ.items() if k != "BISEO_SOCKET"}
             res = subprocess.run([sys.executable, str(pre_script)], input=payload, text=True, capture_output=True, env=manual_env, check=False)
             assert res.returncode == 0
             assert json.loads(res.stdout)["decision"] == "allow"
@@ -197,10 +197,10 @@ def test_hook_server_and_scripts_end_to_end(tmp_path: Path) -> None:
 
 
 def test_ensure_workspaces_installs_memory_autoload_rule(tmp_path: Path) -> None:
-    cfg = PulseConfig(home_dir=tmp_path / "pulse")
+    cfg = BiseoConfig(home_dir=tmp_path / "biseo")
     main_ws, triage_ws, _ = ensure_workspaces(cfg)
 
-    rule_path = main_ws / ".agents" / "rules" / "pulse-memory.md"
+    rule_path = main_ws / ".agents" / "rules" / "biseo-memory.md"
     assert rule_path.is_file()
     content = rule_path.read_text(encoding="utf-8")
     assert "trigger: always_on" in content
@@ -208,7 +208,7 @@ def test_ensure_workspaces_installs_memory_autoload_rule(tmp_path: Path) -> None
     assert "@[Active Threads](../../memory/ACTIVE.md)" in content
 
     # Triage workspace stays strictly isolated without main memory rule
-    assert not (triage_ws / ".agents" / "rules" / "pulse-memory.md").exists()
+    assert not (triage_ws / ".agents" / "rules" / "biseo-memory.md").exists()
 
     # Subsequent ensure_workspaces() calls preserve user customizations
     custom = content + "\n# user note\n"
@@ -218,20 +218,20 @@ def test_ensure_workspaces_installs_memory_autoload_rule(tmp_path: Path) -> None
 
 
 def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path: Path) -> None:
-    home = tmp_path / "pulse_home"
+    home = tmp_path / "biseo_home"
     ws = home / "workspace"
     (ws / "notes").mkdir(parents=True)
     proj = tmp_path / "project" / "src"
     proj.mkdir(parents=True)
 
-    store = PulseStore(home / "pulse.db")
+    store = BiseoStore(home / "biseo.db")
     try:
         engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
 
         # 1. Smart rule derivation per tool category
         and_spec = engine.derive_allowlist_rule(
             tool_name="run_command",
-            tool_args={"CommandLine": 'agy-pulse android call ui.tap --params \'{"x":100,"y":200}\''},
+            tool_args={"CommandLine": 'biseo android call ui.tap --params \'{"x":100,"y":200}\''},
             trust=TrustLevel.TRUSTED,
         )
         assert and_spec is not None
@@ -242,7 +242,7 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
         # Android --out outside workspace must NOT produce a blanket allowlist rule
         bad_out_spec = engine.derive_allowlist_rule(
             tool_name="run_command",
-            tool_args={"CommandLine": f"agy-pulse android call screen.capture --out {tmp_path / 'leak.jpg'}"},
+            tool_args={"CommandLine": f"biseo android call screen.capture --out {tmp_path / 'leak.jpg'}"},
             trust=TrustLevel.TRUSTED,
         )
         assert bad_out_spec is None
@@ -273,7 +273,7 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
         # Codex-style single shell wrapper unwraps to the inner safe Android action
         codex_and_spec = engine.derive_allowlist_rule(
             tool_name="commandExecution",
-            tool_args={"command": ["/bin/zsh", "-lc", 'agy-pulse android call ui.tap --params \'{"x":10,"y":20}\'']},
+            tool_args={"command": ["/bin/zsh", "-lc", 'biseo android call ui.tap --params \'{"x":10,"y":20}\'']},
             trust=TrustLevel.TRUSTED,
         )
         assert codex_and_spec is not None
@@ -338,7 +338,7 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
             label=and_spec.label,
             created_by="android:test",
         )
-        tap_args = {"CommandLine": 'agy-pulse android call ui.tap --params \'{"x":500,"y":900}\''}
+        tap_args = {"CommandLine": 'biseo android call ui.tap --params \'{"x":500,"y":900}\''}
         assert (
             engine.evaluate(lane="main", tool_name="run_command", tool_args=tap_args, turn=_turn(TrustLevel.TRUSTED), kill_switch=False).action
             == "auto_approve"
@@ -356,7 +356,7 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
             engine.evaluate(
                 lane="main",
                 tool_name="run_command",
-                tool_args={"CommandLine": 'agy-pulse android call ui.tap --params \'{"x":1}\'; rm -rf /tmp/a'},
+                tool_args={"CommandLine": 'biseo android call ui.tap --params \'{"x":1}\'; rm -rf /tmp/a'},
                 turn=_turn(TrustLevel.TRUSTED),
                 kill_switch=False,
             ).action
@@ -406,9 +406,9 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
 
 def test_hook_server_reads_fragmented_large_payload_until_eof(tmp_path: Path) -> None:
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         main_ws, _, _ = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         policy = PolicyEngine(cfg.policy, home_dir=cfg.home_dir, workspace_dir=main_ws)
 
         hook_server = HookServer(
@@ -451,12 +451,12 @@ def test_hook_server_reads_fragmented_large_payload_until_eof(tmp_path: Path) ->
 
 
 def test_summarize_tool_call_adds_ellipsis_when_truncated() -> None:
-    from agy_pulse.policy import summarize_tool_call
+    from biseo.policy import summarize_tool_call
 
     short_cmd = "agy usage"
     assert summarize_tool_call("run_command", {"CommandLine": short_cmd}) == "run_command: agy usage"
 
-    long_cmd = "agy-pulse schedule add " + ("a" * 300)
+    long_cmd = "biseo schedule add " + ("a" * 300)
     summary = summarize_tool_call("run_command", {"CommandLine": long_cmd})
     assert summary.startswith("run_command: ")
     assert summary.endswith("…")
@@ -469,7 +469,7 @@ def test_summarize_tool_call_adds_ellipsis_when_truncated() -> None:
 
 def test_hook_server_cancellation_notifies_approval_resolved(tmp_path: Path) -> None:
     async def _run() -> None:
-        store = PulseStore(tmp_path / "pulse.db")
+        store = BiseoStore(tmp_path / "biseo.db")
         policy = PolicyEngine(
             PolicyConfig(mode="supervised", approval_timeout_seconds=30),
             workspace_dir=tmp_path,
@@ -522,7 +522,7 @@ def test_hook_server_cancellation_notifies_approval_resolved(tmp_path: Path) -> 
 
 def test_schedule_approval_timeout_can_be_disabled(tmp_path: Path) -> None:
     async def _run_source(source: str) -> dict[str, str]:
-        store = PulseStore(tmp_path / f"pulse-{source}.db")
+        store = BiseoStore(tmp_path / f"biseo-{source}.db")
         policy = PolicyEngine(
             PolicyConfig(
                 mode="supervised",
@@ -582,11 +582,11 @@ def test_schedule_approval_timeout_can_be_disabled(tmp_path: Path) -> None:
 
 
 def test_policy_allow_write_dirs_and_hook_protection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from agy_pulse.config import load_config
+    from biseo.config import load_config
 
     fake_home = (tmp_path / "user_home").resolve()
-    pulse_home = fake_home / ".agy-pulse"
-    ws = pulse_home / "workspace"
+    biseo_home = fake_home / ".biseo"
+    ws = biseo_home / "workspace"
     (ws / "memory").mkdir(parents=True)
     (fake_home / "vault").mkdir(parents=True)
     (fake_home / ".ssh").mkdir(parents=True)
@@ -595,15 +595,15 @@ def test_policy_allow_write_dirs_and_hook_protection(tmp_path: Path, monkeypatch
 
     monkeypatch.setenv("HOME", str(fake_home))
 
-    cfg_path = pulse_home / "config.toml"
+    cfg_path = biseo_home / "config.toml"
     cfg_path.write_text(
         '[policy]\nmode = "hybrid"\nallow_write_dirs = ["~", "/"]\ndeny_path_patterns = ["secret-file\\\\.txt$"]\n',
         encoding="utf-8",
     )
-    loaded = load_config(config_path=cfg_path, home_dir=pulse_home)
+    loaded = load_config(config_path=cfg_path, home_dir=biseo_home)
     assert loaded.policy.allow_write_dirs == ["~", "/"]
 
-    engine = PolicyEngine(loaded.policy, home_dir=pulse_home, workspace_dir=ws)
+    engine = PolicyEngine(loaded.policy, home_dir=biseo_home, workspace_dir=ws)
 
     # Trusted write inside home (~) -> auto_approve
     d = engine.evaluate(
@@ -631,7 +631,7 @@ def test_policy_allow_write_dirs_and_hook_protection(tmp_path: Path, monkeypatch
     # Strict mode -> still asks
     strict_engine = PolicyEngine(
         PolicyConfig(mode="strict", allow_write_dirs=["~"]),
-        home_dir=pulse_home,
+        home_dir=biseo_home,
         workspace_dir=ws,
     )
     assert (
@@ -661,7 +661,7 @@ def test_policy_allow_write_dirs_and_hook_protection(tmp_path: Path, monkeypatch
     for blocked in (
         fake_home / ".ssh" / "authorized_keys",
         fake_home / "vault" / ".env",
-        pulse_home / "config.toml",
+        biseo_home / "config.toml",
         fake_home / "vault" / "secret-file.txt",
     ):
         assert (
@@ -744,7 +744,7 @@ def test_policy_allow_write_dirs_and_hook_protection(tmp_path: Path, monkeypatch
 
 
 def test_build_approval_request_reason_across_sources_and_backends() -> None:
-    from agy_pulse.policy import build_approval_request_reason
+    from biseo.policy import build_approval_request_reason
 
     # 1. Proactive android event + agy run_command toolSummary + triage brief
     android_turn = ActiveTurnContext(
@@ -759,7 +759,7 @@ def test_build_approval_request_reason_across_sources_and_backends() -> None:
     r1 = build_approval_request_reason(
         tool_name="run_command",
         tool_args={
-            "CommandLine": 'agy-pulse android dismiss --key "0|viva.republica.toss|1|null|100"',
+            "CommandLine": 'biseo android dismiss --key "0|viva.republica.toss|1|null|100"',
             "toolSummary": "규칙에 따라 토스 출석 알림 닫기",
         },
         turn=android_turn,
@@ -771,7 +771,7 @@ def test_build_approval_request_reason_across_sources_and_backends() -> None:
     r1_dup = build_approval_request_reason(
         tool_name="run_command",
         tool_args={
-            "CommandLine": 'agy-pulse android dismiss --key "k1"',
+            "CommandLine": 'biseo android dismiss --key "k1"',
             "toolSummary": "MEMORY.md 규칙 일치 → 알림 dismiss 필요",
         },
         turn=android_turn,
@@ -864,15 +864,15 @@ def test_build_approval_request_reason_across_sources_and_backends() -> None:
 
 def test_hook_server_extracts_request_reason_from_transcript_and_installs_rule(tmp_path: Path) -> None:
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         main_ws, triage_ws, _ = ensure_workspaces(cfg)
         # Approval reason rule is installed on main workspace only
-        rule_file = main_ws / ".agents" / "rules" / "pulse-approval-reason.md"
+        rule_file = main_ws / ".agents" / "rules" / "biseo-approval-reason.md"
         assert rule_file.is_file()
         assert "trigger: always_on" in rule_file.read_text(encoding="utf-8")
-        assert not (triage_ws / ".agents" / "rules" / "pulse-approval-reason.md").exists()
+        assert not (triage_ws / ".agents" / "rules" / "biseo-approval-reason.md").exists()
 
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         policy = PolicyEngine(cfg.policy, home_dir=cfg.home_dir, workspace_dir=main_ws)
         seen: list[ApprovalRequest] = []
 
@@ -1007,7 +1007,7 @@ def test_parse_safe_single_command_quoted_multiline_and_shell_parity(tmp_path: P
     """Quoted literal newlines are safe and match real POSIX/zsh tokenization; injection tricks remain blocked."""
     # 1. Safe quoted multiline commands
     multiline_json_cmd = (
-        "python3 /Users/jeon/.agy-pulse/workspace/scripts/asset_ledger.py add --json '{\n"
+        "python3 /Users/jeon/.biseo/workspace/scripts/asset_ledger.py add --json '{\n"
         '  "date": "2026-12-23",\n'
         '  "amount": 15000,\n'
         '  "memo": "#점심 | 커피"\n'
@@ -1016,16 +1016,16 @@ def test_parse_safe_single_command_quoted_multiline_and_shell_parity(tmp_path: P
     toks = parse_safe_single_command(multiline_json_cmd)
     assert toks == [
         "python3",
-        "/Users/jeon/.agy-pulse/workspace/scripts/asset_ledger.py",
+        "/Users/jeon/.biseo/workspace/scripts/asset_ledger.py",
         "add",
         "--json",
         '{\n  "date": "2026-12-23",\n  "amount": 15000,\n  "memo": "#점심 | 커피"\n}',
     ]
 
-    dq_multiline_cmd = 'agy-pulse android reply --key "0|com.kakao.talk|42" --text "안녕하세요\n#일정 확인 부탁드립니다"'
+    dq_multiline_cmd = 'biseo android reply --key "0|com.kakao.talk|42" --text "안녕하세요\n#일정 확인 부탁드립니다"'
     toks_dq = parse_safe_single_command(dq_multiline_cmd)
     assert toks_dq == [
-        "agy-pulse",
+        "biseo",
         "android",
         "reply",
         "--key",
@@ -1087,13 +1087,13 @@ def test_parse_safe_single_command_quoted_multiline_and_shell_parity(tmp_path: P
 
 
 def test_policy_quoted_multiline_allowlist_and_sensitive_path_guards(tmp_path: Path) -> None:
-    home = tmp_path / "pulse_home"
+    home = tmp_path / "biseo_home"
     ws = home / "workspace"
     (ws / "scripts").mkdir(parents=True)
     script = ws / "scripts" / "asset_ledger.py"
     script.write_text("# dummy\n", encoding="utf-8")
 
-    store = PulseStore(home / "pulse.db")
+    store = BiseoStore(home / "biseo.db")
     try:
         engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
 
@@ -1159,8 +1159,8 @@ def test_policy_quoted_multiline_allowlist_and_sensitive_path_guards(tmp_path: P
         for bad_prefix_cmd in (
             "python3 'weird\nscript.py' --dry-run",
             "'bad\nbin' arg",
-            "agy-pulse android call 'ui.tap\n' --params '{}'",
-            f"agy-pulse android call screen.capture --out '{ws / 'a\nb.jpg'}'",
+            "biseo android call 'ui.tap\n' --params '{}'",
+            f"biseo android call screen.capture --out '{ws / 'a\nb.jpg'}'",
         ):
             assert (
                 engine.derive_allowlist_rule(
@@ -1182,7 +1182,7 @@ def test_policy_quoted_multiline_allowlist_and_sensitive_path_guards(tmp_path: P
         # 3. Android action with multiline quoted --text derives normal android_action rule
         and_multiline = engine.derive_allowlist_rule(
             tool_name="run_command",
-            tool_args={"CommandLine": 'agy-pulse android reply --key "0|com.kakao.talk|1" --text "첫째 줄\n둘째 줄"'},
+            tool_args={"CommandLine": 'biseo android reply --key "0|com.kakao.talk|1" --text "첫째 줄\n둘째 줄"'},
             trust=TrustLevel.TRUSTED,
         )
         assert and_multiline is not None
@@ -1357,7 +1357,7 @@ def test_parse_safe_compound_command_and_shell_parity(tmp_path: Path) -> None:
 
 def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Path) -> None:
     """Compound shell commands support safe auto-evaluation, single shell_compound rules, and strict guards."""
-    home = tmp_path / "pulse_home"
+    home = tmp_path / "biseo_home"
     ws = home / "workspace"
     (ws / "memory").mkdir(parents=True)
     vault = tmp_path / "vault"
@@ -1371,7 +1371,7 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
     papers_py = skills_dir / "freshrss_papers_candidates.py"
     extract_py = skills_dir / "extract_articles.py"
 
-    store = PulseStore(home / "pulse.db")
+    store = BiseoStore(home / "biseo.db")
     try:
         engine = PolicyEngine(
             PolicyConfig(mode="hybrid", allow_write_dirs=[str(vault)]),
@@ -1731,7 +1731,7 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
             )
 
         # Symlink inside /tmp pointing to protected hook path -> deny; pointing to disallowed dir -> ask & no rule
-        tmp_probe_dir = Path("/tmp") / f"agy_pulse_test_{os.getpid()}"
+        tmp_probe_dir = Path("/tmp") / f"biseo_test_{os.getpid()}"
         tmp_probe_dir.mkdir(parents=True, exist_ok=True)
         try:
             unallowed_dir = tmp_path / "forbidden_dir"
@@ -1786,7 +1786,7 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
             "ls /tmp && python3 -c 'import os'",
             "ls /tmp && awk 'BEGIN { system(\"id\") }'",
             "ls /tmp && timeout 5 echo hi",
-            "ls /tmp && agy-pulse android call ui.tap --params '{}'",
+            "ls /tmp && biseo android call ui.tap --params '{}'",
             "find /tmp/digest -exec rm {} \\;",
             "find /tmp/digest -fprintf /tmp/x hi",
             f"find {vault} -type f -delete",
@@ -1857,10 +1857,10 @@ def test_hook_server_compound_command_always_allow_roundtrip(tmp_path: Path) -> 
     """HookServer exposes can_always_allow for safe compound commands, persists shell_compound, and auto-approves next call."""
 
     async def _run() -> None:
-        home = tmp_path / "pulse"
+        home = tmp_path / "biseo"
         ws = home / "workspace"
         (ws / "memory").mkdir(parents=True)
-        store = PulseStore(home / "pulse.db")
+        store = BiseoStore(home / "biseo.db")
         policy = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
 
         seen_reqs: list[ApprovalRequest] = []
@@ -2086,7 +2086,7 @@ def test_safe_leading_env_assignments_parsing_and_shell_parity(tmp_path: Path) -
 
 def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Path) -> None:
     """Safe leading env vars (like TZ=Asia/Seoul) work seamlessly with read-only auto-approve and always-allow rules."""
-    home = tmp_path / "pulse"
+    home = tmp_path / "biseo"
     ws = home / "workspace"
     (ws / "memory").mkdir(parents=True)
     scripts = ws / "scripts"
@@ -2094,7 +2094,7 @@ def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Pat
     script = scripts / "calc_due.py"
     script.write_text("# dummy\n", encoding="utf-8")
 
-    store = PulseStore(home / "pulse.db")
+    store = BiseoStore(home / "biseo.db")
     try:
         engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
         strict_engine = PolicyEngine(PolicyConfig(mode="strict"), home_dir=home, workspace_dir=ws, store=store)
@@ -2138,7 +2138,7 @@ def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Pat
         )
 
         # Trusted daemon command with benign env auto-approves on trusted hybrid, asks on untrusted or strict
-        tz_sched = 'TZ=Asia/Seoul agy-pulse schedule add --in 10m "check"'
+        tz_sched = 'TZ=Asia/Seoul biseo schedule add --in 10m "check"'
         assert (
             engine.evaluate(
                 lane="main",
@@ -2377,10 +2377,10 @@ def test_hook_server_safe_env_prefix_roundtrip(tmp_path: Path) -> None:
     """HookServer auto-approves `TZ=Asia/Seoul date ...` immediately and allows 'always allow' for safe prefixed commands."""
 
     async def _run() -> None:
-        home = tmp_path / "pulse"
+        home = tmp_path / "biseo"
         ws = home / "workspace"
         (ws / "memory").mkdir(parents=True)
-        store = PulseStore(home / "pulse.db")
+        store = BiseoStore(home / "biseo.db")
         policy = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
 
         seen_reqs: list[ApprovalRequest] = []

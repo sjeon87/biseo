@@ -1,4 +1,4 @@
-# agy-pulse
+# Biseo
 
 [English](README.md) | **한국어**
 
@@ -6,7 +6,7 @@
 
 **Thin Sensor/Router Daemon + Persistent `agy` CLI Pipe** 구조의 상시·프로액티브 개인 에이전트입니다.
 
-도구·스킬·MCP·메모리는 전부 로그인된 **`agy` CLI**가 직접 소유하고, 앞단의 경량 데몬(`agy-pulse`)은 오직 **센서 감지 · 2단 트리아지 · 상주 파이프 관리 · 텔레그램 입출력 · `PreToolUse` 실시간 승인 게이트**만 담당합니다.
+도구·스킬·MCP·메모리는 전부 로그인된 **`agy` CLI**가 직접 소유하고, 앞단의 경량 데몬(`biseo`)은 오직 **센서 감지 · 2단 트리아지 · 상주 파이프 관리 · 텔레그램 입출력 · `PreToolUse` 실시간 승인 게이트**만 담당합니다.
 
 - **멀티 백엔드 CLI 지원 (`agy` / `claude` / `codex` / `openrouter`)**: Google Antigravity CLI(`agy`), Claude Code(`claude`), OpenAI Codex CLI(`codex`), OpenRouter(Codex 하네스 경유) 중 원하는 백엔드로 교체하거나, `main_backend`·`triage_backend`를 파이프별로 혼합 운영 가능
 - **핵심 의존성 제로**: Python 3.11+ 표준 라이브러리만 사용
@@ -31,7 +31,7 @@
   │    └─ drop | digest(브리핑 버퍼) | notify(1줄 알림) | escalate(메인 전달)
   └─ Main Pipe   : agy (gemini-4-hydrogen-medium / 지정 모델, 상주 세션)
        • 도구·스킬(himalaya, calendar, what-now, clip, MCP 등) 직접 사용
-       • 메모리: ~/.agy-pulse/workspace/memory/{MEMORY.md,ACTIVE.md,daily/}
+       • 메모리: ~/.biseo/workspace/memory/{MEMORY.md,ACTIVE.md,daily/}
        • 자동 롤오버: 토큰/턴 임계치 도달 시 memory/ 정리 후 새 대화로 전환
           │
           ▼
@@ -55,43 +55,43 @@
 | 상황 | 동작 |
 |---|---|
 | `triage` 파이프의 모든 도구 호출 | 무조건 **차단 (`deny`)** |
-| 민감 경로(`.env`, `config.toml`, `pulse.db`, `run/`, `~/.ssh`, `~/.aws` 등) | 무조건 **차단 (`deny`)** |
+| 민감 경로(`.env`, `config.toml`, `biseo.db`, `run/`, `~/.ssh`, `~/.aws` 등) | 무조건 **차단 (`deny`)** |
 | 읽기 전용 내장 도구 (`read_file`, `grep_search`, `search_web` 등) | **자동 허용** |
-| 허용된 읽기 전용 셸 명령 (`himalaya envelope list`, `agy-pulse android status/notifications`, `git status` 등, 메타문자 없음) | **자동 허용** |
+| 허용된 읽기 전용 셸 명령 (`himalaya envelope list`, `biseo android status/notifications`, `git status` 등, 메타문자 없음) | **자동 허용** |
 | 킬 스위치(`/stop`) 활성 중 모든 쓰기/외부 도구 | **차단 (`deny`)** |
-| 신뢰 턴(텔레그램/예약/캘린더)의 `workspace/memory/` 및 `allow_write_dirs` 편집, `agy-pulse schedule` | **자동 허용** |
+| 신뢰 턴(텔레그램/예약/캘린더)의 `workspace/memory/` 및 `allow_write_dirs` 편집, `biseo schedule` | **자동 허용** |
 | 비신뢰 턴(이메일/웹훅)의 모든 쓰기·셸·MCP·예약, 또는 일반 셸·외부 전송 | **텔레그램 인라인 버튼 승인** (타임아웃 시 자동 거절) |
 
 ## 빠른 시작
 
 ```bash
-git clone https://github.com/sjeon87/agy-pulse.git
-cd agy-pulse
+git clone https://github.com/sjeon87/biseo.git
+cd biseo
 uv sync
-uv run agy-pulse init
+uv run biseo init
 ```
 
-1. `~/.agy-pulse/.env` (`chmod 600`)에 시크릿 입력:
+1. `~/.biseo/.env` (`chmod 600`)에 시크릿 입력:
    ```bash
    TELEGRAM_BOT_TOKEN=123456789:...
    # 필요 시 추가:
-   # PULSE_EMAIL_PASSWORD=...
-   # PULSE_CALDAV_PASSWORD=...
-   # PULSE_WEBHOOK_SECRET=...
-   # PULSE_ANDROID_TOKEN=...      # `uv run agy-pulse android token-gen` 으로 생성
+   # BISEO_EMAIL_PASSWORD=...
+   # BISEO_CALDAV_PASSWORD=...
+   # BISEO_WEBHOOK_SECRET=...
+   # BISEO_ANDROID_TOKEN=...      # `uv run biseo android token-gen` 으로 생성
    ```
-2. `~/.agy-pulse/config.toml`에서 `[telegram]`의 `chat_id`와 `allowed_users` 설정 (필수 — `allowed_users`가 비어 있으면 보안을 위해 모든 수신 메시지를 무시합니다).
+2. `~/.biseo/config.toml`에서 `[telegram]`의 `chat_id`와 `allowed_users` 설정 (필수 — `allowed_users`가 비어 있으면 보안을 위해 모든 수신 메시지를 무시합니다).
 3. 연결 점검 및 실행:
    ```bash
-   uv run agy-pulse doctor --live
-   uv run agy-pulse telegram-test "연결 확인"
-   uv run agy-pulse ask "안녕! 네가 쓸 수 있는 memory/ 구조를 확인해줘"
-   uv run agy-pulse run
+   uv run biseo doctor --live
+   uv run biseo telegram-test "연결 확인"
+   uv run biseo ask "안녕! 네가 쓸 수 있는 memory/ 구조를 확인해줘"
+   uv run biseo run
    ```
 
 ## 백엔드 전환 (`agy` / `claude` / `codex` / `openrouter`)
 
-`~/.agy-pulse/config.toml`의 `[agy]` (또는 `[agent]`) 섹션에서 백엔드를 지정합니다.
+`~/.biseo/config.toml`의 `[agy]` (또는 `[agent]`) 섹션에서 백엔드를 지정합니다.
 
 ```toml
 [agy]
@@ -101,41 +101,41 @@ backend = "claude"            # agy | claude | codex | openrouter
 # triage_backend = "claude"
 ```
 
-- **Antigravity (`agy`)**: `agy --input-format stream-json` + `.agents/hooks.json` + `.agents/rules/pulse-memory.md` (`@[...]` 메모리 자동 로드)
+- **Antigravity (`agy`)**: `agy --input-format stream-json` + `.agents/hooks.json` + `.agents/rules/biseo-memory.md` (`@[...]` 메모리 자동 로드)
 - **Claude Code (`claude`)**: `claude -p --input-format stream-json --output-format stream-json --permission-prompts none` + `--settings` `PreToolUse` 훅 + `CLAUDE.md`(`@memory/MEMORY.md`·`@memory/ACTIVE.md` 자동 임포트). `claude auth login` 또는 `ANTHROPIC_API_KEY` 필요.
 - **OpenAI Codex (`codex`)**: 상주 `codex app-server`(JSON-RPC 2.0) + 네이티브 `requestApproval`을 하이브리드 정책 엔진·텔레그램 인라인 승인에 직결 + `.codex/hooks.json` 이중 방어 + 새 스레드 시작 시 `developerInstructions`로 `MEMORY.md`·`ACTIVE.md` 자동 주입. `codex login` 또는 `OPENAI_API_KEY` 필요.
-- **OpenRouter (`openrouter`)**: Codex `app-server` 하네스(도구·승인·스레드 재개)를 그대로 쓰고 `-c model_provider="openrouter"` 오버라이드로 `https://openrouter.ai/api/v1`(OpenAI Responses API)에 연결합니다. 키는 `~/.agy-pulse/.env`에 `OPENROUTER_API_KEY`로 저장하고 `main_model`에 OpenRouter 슬러그(기본 `deepseek/deepseek-v4.1-flash-1214`)를 지정하세요. `codex` CLI가 `PATH`에 있어야 합니다.
+- **OpenRouter (`openrouter`)**: Codex `app-server` 하네스(도구·승인·스레드 재개)를 그대로 쓰고 `-c model_provider="openrouter"` 오버라이드로 `https://openrouter.ai/api/v1`(OpenAI Responses API)에 연결합니다. 키는 `~/.biseo/.env`에 `OPENROUTER_API_KEY`로 저장하고 `main_model`에 OpenRouter 슬러그(기본 `deepseek/deepseek-v4.1-flash-1214`)를 지정하세요. `codex` CLI가 `PATH`에 있어야 합니다.
 
 CLI 단발 테스트나 텔레그램 실시간 전환도 지원합니다.
 
 ```bash
-uv run agy-pulse ask --backend claude "memory/ 상태를 확인해줘"
-uv run agy-pulse ask --backend codex "memory/ 상태를 확인해줘"
-uv run agy-pulse ask --backend openrouter "memory/ 상태를 확인해줘"
+uv run biseo ask --backend claude "memory/ 상태를 확인해줘"
+uv run biseo ask --backend codex "memory/ 상태를 확인해줘"
+uv run biseo ask --backend openrouter "memory/ 상태를 확인해줘"
 ```
 
 ## 상시 운영 (macOS `launchd`)
 
 ```bash
-uv run agy-pulse service install   # ~/Library/LaunchAgents/com.agy-pulse.daemon.plist 등록 및 시작
-uv run agy-pulse service status    # 실행 상태 · PID 확인
-uv run agy-pulse service logs -n 80
-uv run agy-pulse service restart | stop | uninstall
+uv run biseo service install   # ~/Library/LaunchAgents/com.biseo.daemon.plist 등록 및 시작
+uv run biseo service status    # 실행 상태 · PID 확인
+uv run biseo service logs -n 80
+uv run biseo service restart | stop | uninstall
 ```
 
 ## 예약 작업 & 웹훅 테스트
 
 ```bash
 # 정기 브리핑 예약 (매일 오전 8시 30분, 누적 다이제스트 + 일정/메모리 브리핑)
-uv run agy-pulse schedule add --cron "30 8 * * *" --target digest --name "아침 브리핑" "오늘 일정과 누적 알림을 정리해줘"
+uv run biseo schedule add --cron "30 8 * * *" --target digest --name "아침 브리핑" "오늘 일정과 누적 알림을 정리해줘"
 
 # 일회성 예약 (30분 뒤 메인 agy 깨우기)
-uv run agy-pulse schedule add --in 30m --target main "방금 보낸 메일 답장 왔는지 himalaya로 확인해줘"
+uv run biseo schedule add --in 30m --target main "방금 보낸 메일 답장 왔는지 himalaya로 확인해줘"
 
-uv run agy-pulse schedule list
+uv run biseo schedule list
 
 # 로컬 웹훅 테스트 (config.toml에서 [webhook] enabled = true 후)
-uv run agy-pulse webhook-test github --body '{"action":"opened","title":"PR #12"}'
+uv run biseo webhook-test github --body '{"action":"opened","title":"PR #12"}'
 ```
 
 ## 안드로이드 알림 센서 & 양방향 행동 브리지 (`android/`)
@@ -144,10 +144,10 @@ uv run agy-pulse webhook-test github --body '{"action":"opened","title":"PR #12"
 
 1. 토큰 생성 및 설정:
    ```bash
-   uv run agy-pulse android token-gen
-   # ~/.agy-pulse/.env 에 PULSE_ANDROID_TOKEN=<생성된 토큰> 추가
+   uv run biseo android token-gen
+   # ~/.biseo/.env 에 BISEO_ANDROID_TOKEN=<생성된 토큰> 추가
    ```
-   `~/.agy-pulse/config.toml`에서 `[android]` 활성화 (Tailscale 직결 시 `host = "0.0.0.0"` 또는 Tailscale IP 지정):
+   `~/.biseo/config.toml`에서 `[android]` 활성화 (Tailscale 직결 시 `host = "0.0.0.0"` 또는 Tailscale IP 지정):
    ```toml
    [android]
    enabled = true
@@ -162,14 +162,14 @@ uv run agy-pulse webhook-test github --body '{"action":"opened","title":"PR #12"
    ```
 3. CLI / 에이전트 도구 호출 (읽기 명령은 자동 허용, 쓰기·행동 명령은 텔레그램 `PreToolUse` 승인 + 기기 측 안전 스위치 이중 게이트):
    ```bash
-   uv run agy-pulse android devices
-   uv run agy-pulse android capabilities
-   uv run agy-pulse android status
-   uv run agy-pulse android notifications
-   uv run agy-pulse android reply --key "<notification_key>" --text "확인했습니다!"
-   uv run agy-pulse android action --key "<notification_key>" --title "읽음 표시"
-   uv run agy-pulse android dismiss --key "<notification_key>"
-   uv run agy-pulse android call <future.action> --params '{"arg":"val"}'
+   uv run biseo android devices
+   uv run biseo android capabilities
+   uv run biseo android status
+   uv run biseo android notifications
+   uv run biseo android reply --key "<notification_key>" --text "확인했습니다!"
+   uv run biseo android action --key "<notification_key>" --title "읽음 표시"
+   uv run biseo android dismiss --key "<notification_key>"
+   uv run biseo android call <future.action> --params '{"arg":"val"}'
    ```
 
 ## 텔레그램 원격 제어 명령

@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.agypulse.companion"
+    namespace = "com.biseo.companion"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.agypulse.companion"
+        applicationId = "com.biseo.companion"
         minSdk = 26
         targetSdk = 35
         versionCode = 5

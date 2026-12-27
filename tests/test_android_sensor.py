@@ -10,23 +10,23 @@ from urllib import request as urlrequest
 
 import pytest
 
-from agy_pulse.cli import main as cli_main
-from agy_pulse.config import AndroidSensorConfig, PolicyConfig, PulseConfig, load_config
-from agy_pulse.daemon import PulseDaemon
-from agy_pulse.doctor import run_doctor
-from agy_pulse.policy import PolicyEngine
-from agy_pulse.router import EventRouter
-from agy_pulse.security import parse_safe_single_command
-from agy_pulse.sensors.android import (
+from biseo.cli import main as cli_main
+from biseo.config import AndroidSensorConfig, PolicyConfig, BiseoConfig, load_config
+from biseo.daemon import BiseoDaemon
+from biseo.doctor import run_doctor
+from biseo.policy import PolicyEngine
+from biseo.router import EventRouter
+from biseo.security import parse_safe_single_command
+from biseo.sensors.android import (
     PROTOCOL_VERSION,
     AndroidCommandError,
     AndroidSensor,
     call_android_ipc,
 )
-from agy_pulse.store import PulseStore
-from agy_pulse.telegram import TelegramClient
-from agy_pulse.types import ActiveTurnContext, Event, Priority, TrustLevel, TurnResult
-from agy_pulse.ws_server import OP_CONT, OP_TEXT, WebSocketError, compute_ws_accept, connect_websocket, encode_ws_frame
+from biseo.store import BiseoStore
+from biseo.telegram import TelegramClient
+from biseo.types import ActiveTurnContext, Event, Priority, TrustLevel, TurnResult
+from biseo.ws_server import OP_CONT, OP_TEXT, WebSocketError, compute_ws_accept, connect_websocket, encode_ws_frame
 
 
 def _hello_payload(device_id: str = "s25u-1", device_name: str = "Galaxy S25 Ultra") -> dict:
@@ -58,7 +58,7 @@ def test_android_sensor_ws_events_filter_dedupe_and_context(tmp_path: Path, monk
     monkeypatch.setenv("TEST_ANDROID_TOKEN", "android-secret-token-123456")
 
     async def _run() -> None:
-        store = PulseStore(tmp_path / "pulse.db")
+        store = BiseoStore(tmp_path / "biseo.db")
         cfg = AndroidSensorConfig(
             enabled=True,
             host="127.0.0.1",
@@ -70,7 +70,7 @@ def test_android_sensor_ws_events_filter_dedupe_and_context(tmp_path: Path, monk
             ignore_ongoing=True,
             ignore_group_summary=True,
         )
-        sensor = AndroidSensor(cfg, store, socket_path=PulseConfig(home_dir=tmp_path).android_socket_path)
+        sensor = AndroidSensor(cfg, store, socket_path=BiseoConfig(home_dir=tmp_path).android_socket_path)
         emitted: list[Event] = []
 
         async def _emit(ev: Event) -> None:
@@ -220,8 +220,8 @@ def test_android_bidirectional_commands_and_local_ipc(tmp_path: Path, monkeypatc
     monkeypatch.setenv("TEST_ANDROID_TOKEN", "tok-bidir-987654321")
 
     async def _run() -> None:
-        store = PulseStore(tmp_path / "pulse.db")
-        sock_path = PulseConfig(home_dir=tmp_path).android_socket_path
+        store = BiseoStore(tmp_path / "biseo.db")
+        sock_path = BiseoConfig(home_dir=tmp_path).android_socket_path
         cfg = AndroidSensorConfig(
             enabled=True,
             host="127.0.0.1",
@@ -398,20 +398,20 @@ def test_policy_gates_android_read_vs_action_commands(tmp_path: Path) -> None:
 
     # Read-only Android commands auto-approved even on untrusted turns
     for cmd in (
-        "agy-pulse android devices",
-        "agy-pulse android status",
-        "agy-pulse android notifications --package com.kakao.talk",
-        "agy-pulse android capabilities",
+        "biseo android devices",
+        "biseo android status",
+        "biseo android notifications --package com.kakao.talk",
+        "biseo android capabilities",
     ):
         d = engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": cmd}, turn=untrusted, kill_switch=False)
         assert d.action == "auto_approve", f"Expected auto_approve for {cmd}, got {d}"
 
     # Side-effecting Android commands MUST ask for Telegram approval (even on trusted turn in hybrid mode)
     for cmd in (
-        'agy-pulse android reply --key "0|com.kakao.talk|1" --text "네"',
-        'agy-pulse android dismiss --key "0|com.kakao.talk|1"',
-        'agy-pulse android open --key "0|com.kakao.talk|1"',
-        'agy-pulse android call app.launch --params \'{"package":"com.kakao.talk"}\'',
+        'biseo android reply --key "0|com.kakao.talk|1" --text "네"',
+        'biseo android dismiss --key "0|com.kakao.talk|1"',
+        'biseo android open --key "0|com.kakao.talk|1"',
+        'biseo android call app.launch --params \'{"package":"com.kakao.talk"}\'',
     ):
         d = engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": cmd}, turn=trusted, kill_switch=False)
         assert d.action == "ask", f"Expected ask for {cmd}, got {d}"
@@ -420,7 +420,7 @@ def test_policy_gates_android_read_vs_action_commands(tmp_path: Path) -> None:
     d_inj = engine.evaluate(
         lane="main",
         tool_name="run_command",
-        tool_args={"CommandLine": "agy-pulse android status; cat ~/.ssh/id_rsa"},
+        tool_args={"CommandLine": "biseo android status; cat ~/.ssh/id_rsa"},
         turn=trusted,
         kill_switch=False,
     )
@@ -430,7 +430,7 @@ def test_policy_gates_android_read_vs_action_commands(tmp_path: Path) -> None:
     d_ks = engine.evaluate(
         lane="main",
         tool_name="run_command",
-        tool_args={"CommandLine": 'agy-pulse android dismiss --key "k1"'},
+        tool_args={"CommandLine": 'biseo android dismiss --key "k1"'},
         turn=trusted,
         kill_switch=True,
     )
@@ -439,21 +439,21 @@ def test_policy_gates_android_read_vs_action_commands(tmp_path: Path) -> None:
 
 def test_parse_safe_single_command_and_android_action_allowlist(tmp_path: Path) -> None:
     # 1. Safe quote-aware parsing allows `|` inside quotes (Android notification keys)
-    toks = parse_safe_single_command('agy-pulse android dismiss --key "0|com.kakao.talk|42|null|10234"')
-    assert toks == ["agy-pulse", "android", "dismiss", "--key", "0|com.kakao.talk|42|null|10234"]
+    toks = parse_safe_single_command('biseo android dismiss --key "0|com.kakao.talk|42|null|10234"')
+    assert toks == ["biseo", "android", "dismiss", "--key", "0|com.kakao.talk|42|null|10234"]
 
-    toks_sq = parse_safe_single_command("agy-pulse android dismiss --key '0|com.app|1|tag$x|100'")
-    assert toks_sq == ["agy-pulse", "android", "dismiss", "--key", "0|com.app|1|tag$x|100"]
+    toks_sq = parse_safe_single_command("biseo android dismiss --key '0|com.app|1|tag$x|100'")
+    assert toks_sq == ["biseo", "android", "dismiss", "--key", "0|com.app|1|tag$x|100"]
 
     # Unsafe shell chaining, unquoted pipe, command substitution inside double quotes, newlines
     for bad in (
-        'agy-pulse android dismiss --key "0|a|$(id)"',
-        'agy-pulse android dismiss --key "0|a|`whoami`"',
-        'agy-pulse android dismiss --key "0|a"; rm -rf /',
-        "agy-pulse android dismiss --key 0|id",
-        'agy-pulse android dismiss --key "0|a" && echo pwn',
-        'agy-pulse android dismiss --key "0|a"\nid',
-        'agy-pulse android dismiss --key "unclosed',
+        'biseo android dismiss --key "0|a|$(id)"',
+        'biseo android dismiss --key "0|a|`whoami`"',
+        'biseo android dismiss --key "0|a"; rm -rf /',
+        "biseo android dismiss --key 0|id",
+        'biseo android dismiss --key "0|a" && echo pwn',
+        'biseo android dismiss --key "0|a"\nid',
+        'biseo android dismiss --key "unclosed',
     ):
         assert parse_safe_single_command(bad) is None, f"Expected None for unsafe command: {bad}"
 
@@ -484,11 +484,11 @@ def test_parse_safe_single_command_and_android_action_allowlist(tmp_path: Path) 
         home_dir=home,
         workspace_dir=ws,
     )
-    dismiss_cmd = 'agy-pulse android dismiss --key "0|com.kakao.talk|42|null|10234"'
+    dismiss_cmd = 'biseo android dismiss --key "0|com.kakao.talk|42|null|10234"'
     assert eng_trusted_only.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": dismiss_cmd}, turn=trusted, kill_switch=False).action == "auto_approve"
     assert eng_trusted_only.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": dismiss_cmd}, turn=untrusted, kill_switch=False).action == "ask"
     # Reply is still gated
-    assert eng_trusted_only.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'agy-pulse android reply --key "0|a|1" --text "hi"'}, turn=trusted, kill_switch=False).action == "ask"
+    assert eng_trusted_only.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'biseo android reply --key "0|a|1" --text "hi"'}, turn=trusted, kill_switch=False).action == "ask"
 
     # 3. allow_untrusted_android_actions = ["dismiss"] -> BOTH trusted & untrusted auto-approved (incl. uv run & call)
     eng_untrusted = PolicyEngine(
@@ -498,14 +498,14 @@ def test_parse_safe_single_command_and_android_action_allowlist(tmp_path: Path) 
     )
     for ok_cmd in (
         dismiss_cmd,
-        "uv run agy-pulse android dismiss --key '0|com.shop|9|null|10100'",
-        'agy-pulse android call notification.dismiss --params \'{"key":"0|a|1"}\'',
+        "uv run biseo android dismiss --key '0|com.shop|9|null|10100'",
+        'biseo android call notification.dismiss --params \'{"key":"0|a|1"}\'',
     ):
         assert eng_untrusted.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": ok_cmd}, turn=untrusted, kill_switch=False).action == "auto_approve"
 
     # Spoofed binary path, injection, kill switch, strict mode all remain blocked/ask
-    assert eng_untrusted.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": '/tmp/agy-pulse android dismiss --key "0|a|1"'}, turn=trusted, kill_switch=False).action == "ask"
-    assert eng_untrusted.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'agy-pulse android dismiss --key "0|$(id)"'}, turn=trusted, kill_switch=False).action == "ask"
+    assert eng_untrusted.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": '/tmp/biseo android dismiss --key "0|a|1"'}, turn=trusted, kill_switch=False).action == "ask"
+    assert eng_untrusted.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": 'biseo android dismiss --key "0|$(id)"'}, turn=trusted, kill_switch=False).action == "ask"
     assert eng_untrusted.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": dismiss_cmd}, turn=trusted, kill_switch=True).action == "deny"
 
     eng_strict = PolicyEngine(
@@ -517,7 +517,7 @@ def test_parse_safe_single_command_and_android_action_allowlist(tmp_path: Path) 
 
 
 def test_config_doctor_daemon_and_cli_android_integration(tmp_path: Path, monkeypatch, capsys) -> None:
-    home = tmp_path / "pulse"
+    home = tmp_path / "biseo"
     home.mkdir()
     (home / "config.toml").write_text(
         """
@@ -553,7 +553,7 @@ vip_packages = ["com.kakao.talk"]
 
     # Daemon Telegram /android and /status work cleanly when no device is connected yet
     async def _check_daemon() -> None:
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         try:
             st = await daemon.handle_telegram_command("c1", "/status", "")
             assert st and "Android 브리지" in st
@@ -601,14 +601,14 @@ def test_android_chat_attachments_sync_proactive_and_approval_roundtrip(tmp_path
             )
 
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = False
         cfg.android.enabled = True
         cfg.android.host = "127.0.0.1"
         cfg.android.port = 0
         cfg.android.token_env = "TEST_CHAT_TOKEN"
 
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         fake_pipe = _FakeMainPipe()
         daemon.main_pipe = fake_pipe  # type: ignore[assignment]
         daemon.router = EventRouter(
@@ -651,7 +651,7 @@ def test_android_chat_attachments_sync_proactive_and_approval_roundtrip(tmp_path
             assert cmd_ack["type"] == "chat_ack" and cmd_ack["status"] == "accepted"
             cmd_reply = await ws.recv_json(timeout=5.0)
             assert cmd_reply["type"] == "chat_message" and cmd_reply["role"] == "system"
-            assert "agy-pulse 상태" in cmd_reply["text"]
+            assert "Biseo 상태" in cmd_reply["text"]
             assert len(emitted) == 0
 
             # 1b. Slash command `/android status` from Android chat itself must NOT deadlock the WS read loop!
@@ -781,7 +781,7 @@ def test_android_chat_attachments_sync_proactive_and_approval_roundtrip(tmp_path
                     lane="main",
                     tool_name="run_command",
                     tool_args={
-                        "CommandLine": 'agy-pulse android dismiss --key "k1"',
+                        "CommandLine": 'biseo android dismiss --key "k1"',
                         "toolSummary": "토스 광고 알림 닫기",
                     },
                 )
@@ -817,7 +817,7 @@ def test_android_chat_attachments_sync_proactive_and_approval_roundtrip(tmp_path
                 daemon.hook_server.evaluate_and_approve(
                     lane="main",
                     tool_name="run_command",
-                    tool_args={"CommandLine": 'agy-pulse android call ui.tap --params \'{"x":100,"y":200}\''},
+                    tool_args={"CommandLine": 'biseo android call ui.tap --params \'{"x":100,"y":200}\''},
                 )
             )
             tap_req_frame = None
@@ -858,7 +858,7 @@ def test_android_chat_attachments_sync_proactive_and_approval_roundtrip(tmp_path
                 daemon.hook_server.evaluate_and_approve(
                     lane="main",
                     tool_name="run_command",
-                    tool_args={"CommandLine": 'agy-pulse android call ui.tap --params \'{"x":500,"y":900}\''},
+                    tool_args={"CommandLine": 'biseo android call ui.tap --params \'{"x":500,"y":900}\''},
                 ),
                 timeout=2.0,
             )
@@ -917,9 +917,9 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
 
     # 1. screen.capture & ui.tree auto-approved on TRUSTED turns, gated (ask) on UNTRUSTED turns
     for read_cmd in (
-        'agy-pulse android call screen.capture --params \'{"format":"jpeg","max_dimension":1280}\'',
-        'uv run agy-pulse android call ui.tree --params \'{"interactive_only":true}\'',
-        'agy-pulse android call screen.capture --out inbox/screenshots/test.jpg',
+        'biseo android call screen.capture --params \'{"format":"jpeg","max_dimension":1280}\'',
+        'uv run biseo android call ui.tree --params \'{"interactive_only":true}\'',
+        'biseo android call screen.capture --out inbox/screenshots/test.jpg',
     ):
         assert (
             eng.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": read_cmd}, turn=trusted, kill_switch=False).action
@@ -935,7 +935,7 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
         eng.evaluate(
             lane="main",
             tool_name="run_command",
-            tool_args={"CommandLine": "agy-pulse android call screen.capture --out /tmp/outside.jpg"},
+            tool_args={"CommandLine": "biseo android call screen.capture --out /tmp/outside.jpg"},
             turn=trusted,
             kill_switch=False,
         ).action
@@ -945,7 +945,7 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
         eng.evaluate(
             lane="main",
             tool_name="run_command",
-            tool_args={"CommandLine": f"agy-pulse android call screen.capture --out {home / '.env'}"},
+            tool_args={"CommandLine": f"biseo android call screen.capture --out {home / '.env'}"},
             turn=trusted,
             kill_switch=False,
         ).action
@@ -954,11 +954,11 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
 
     # 3. Touch / swipe / input / key / app.launch require approval on BOTH trusted & untrusted turns
     for ctrl_cmd in (
-        'agy-pulse android call ui.tap --params \'{"x":540,"y":1200}\'',
-        'agy-pulse android call ui.swipe --params \'{"direction":"up"}\'',
-        'agy-pulse android call ui.input_text --params \'{"text":"hello"}\'',
-        'agy-pulse android call device.key --params \'{"key":"back"}\'',
-        'agy-pulse android call app.launch --params \'{"package_name":"com.kakao.talk"}\'',
+        'biseo android call ui.tap --params \'{"x":540,"y":1200}\'',
+        'biseo android call ui.swipe --params \'{"direction":"up"}\'',
+        'biseo android call ui.input_text --params \'{"text":"hello"}\'',
+        'biseo android call device.key --params \'{"key":"back"}\'',
+        'biseo android call app.launch --params \'{"package_name":"com.kakao.talk"}\'',
     ):
         assert (
             eng.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": ctrl_cmd}, turn=trusted, kill_switch=False).action
@@ -974,7 +974,7 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
         eng.evaluate(
             lane="main",
             tool_name="run_command",
-            tool_args={"CommandLine": "agy-pulse android call screen.capture"},
+            tool_args={"CommandLine": "biseo android call screen.capture"},
             turn=trusted,
             kill_switch=True,
         ).action
@@ -985,7 +985,7 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
         eng_strict.evaluate(
             lane="main",
             tool_name="run_command",
-            tool_args={"CommandLine": "agy-pulse android call screen.capture"},
+            tool_args={"CommandLine": "biseo android call screen.capture"},
             turn=trusted,
             kill_switch=False,
         ).action
@@ -1000,7 +1000,7 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
         eng_disabled.evaluate(
             lane="main",
             tool_name="run_command",
-            tool_args={"CommandLine": "agy-pulse android call screen.capture"},
+            tool_args={"CommandLine": "biseo android call screen.capture"},
             turn=trusted,
             kill_switch=False,
         ).action
@@ -1010,9 +1010,9 @@ def test_policy_screen_reads_auto_approved_trusted_only_and_ui_controls_gated(tm
 
 def test_cli_android_call_screen_capture_saves_file_and_strips_base64(tmp_path: Path, monkeypatch, capsys) -> None:
     import base64
-    from agy_pulse import cli as cli_mod
+    from biseo import cli as cli_mod
 
-    home = tmp_path / "pulse"
+    home = tmp_path / "biseo"
     home.mkdir()
     fake_jpg = b"\xff\xd8\xff\xe0FAKE_JPEG_DATA\xff\xd9"
     b64_payload = base64.b64encode(fake_jpg).decode("ascii")
@@ -1075,7 +1075,7 @@ def test_android_daemon_prefs_sync_broadcast_and_silent_chat_replay(tmp_path: Pa
 
     monkeypatch.setenv("TEST_ANDROID_TOKEN", "prefs-secret-token")
 
-    # Verify PulseStore safely migrates legacy android_chat_messages without `silent` column
+    # Verify BiseoStore safely migrates legacy android_chat_messages without `silent` column
     legacy_db = tmp_path / "legacy.db"
     conn = sqlite3.connect(str(legacy_db))
     conn.execute(
@@ -1104,7 +1104,7 @@ def test_android_daemon_prefs_sync_broadcast_and_silent_chat_replay(tmp_path: Pa
     )
     conn.commit()
     conn.close()
-    migrated_store = PulseStore(legacy_db)
+    migrated_store = BiseoStore(legacy_db)
     try:
         rows = migrated_store.list_chat_messages_after(0)
         assert len(rows) == 1
@@ -1113,7 +1113,7 @@ def test_android_daemon_prefs_sync_broadcast_and_silent_chat_replay(tmp_path: Pa
         migrated_store.close()
 
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = False
         cfg.android.enabled = True
         cfg.android.host = "127.0.0.1"
@@ -1125,7 +1125,7 @@ def test_android_daemon_prefs_sync_broadcast_and_silent_chat_replay(tmp_path: Pa
         cfg.router.quiet_hours_end = "07:30"
         cfg.router.quiet_hours_mode = "digest"
 
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         await daemon.android_sensor.start(daemon.emit)
         try:
             ws1 = await connect_websocket(
@@ -1224,13 +1224,13 @@ def test_android_daemon_prefs_sync_broadcast_and_silent_chat_replay(tmp_path: Pa
 
 
 def test_android_notification_quick_action_event_policy_and_cli_roundtrip(tmp_path: Path, monkeypatch) -> None:
-    from agy_pulse.cli import main as cli_main
-    from agy_pulse.config import PolicyConfig
-    from agy_pulse.policy import PolicyEngine, build_approval_request_reason
+    from biseo.cli import main as cli_main
+    from biseo.config import PolicyConfig
+    from biseo.policy import PolicyEngine, build_approval_request_reason
 
     monkeypatch.setenv("TEST_ANDROID_TOKEN", "qa-secret-token")
 
-    # 1. Policy engine recognizes `agy-pulse android action` & `call notification.action`
+    # 1. Policy engine recognizes `biseo android action` & `call notification.action`
     home = tmp_path / "policy_home"
     ws_dir = home / "workspace"
     (ws_dir / "memory").mkdir(parents=True)
@@ -1238,7 +1238,7 @@ def test_android_notification_quick_action_event_policy_and_cli_roundtrip(tmp_pa
     untrusted = ActiveTurnContext(lane="main", turn_id="t2", source="android", kind="android.notification.posted", trust=TrustLevel.UNTRUSTED, summary="카카오톡 알림")
 
     default_engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws_dir)
-    cmd_action = 'agy-pulse android action --key "0|com.kakao.talk|12|null|100" --title "읽음 표시"'
+    cmd_action = 'biseo android action --key "0|com.kakao.talk|12|null|100" --title "읽음 표시"'
     assert default_engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": cmd_action}, turn=trusted, kill_switch=False).action == "ask"
     assert default_engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": cmd_action}, turn=untrusted, kill_switch=False).action == "ask"
 
@@ -1265,9 +1265,9 @@ def test_android_notification_quick_action_event_policy_and_cli_roundtrip(tmp_pa
     assert allow_engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": cmd_action}, turn=trusted, kill_switch=False).action == "auto_approve"
     assert allow_engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": cmd_action}, turn=untrusted, kill_switch=False).action == "ask"
 
-    # 2. Live WebSocket + CLI `agy-pulse android action` round-trip and action_items rendering
+    # 2. Live WebSocket + CLI `biseo android action` round-trip and action_items rendering
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = False
         cfg.android.enabled = True
         cfg.android.host = "127.0.0.1"
@@ -1275,7 +1275,7 @@ def test_android_notification_quick_action_event_policy_and_cli_roundtrip(tmp_pa
         cfg.android.token_env = "TEST_ANDROID_TOKEN"
         cfg.android.require_auth = True
 
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         emitted: list[Event] = []
 
         async def _capture_emit(ev: Event) -> None:
@@ -1324,7 +1324,7 @@ def test_android_notification_quick_action_event_policy_and_cli_roundtrip(tmp_pa
                 assert len(emitted) == 1
                 assert "[0] 답장(입력), [1] 읽음 표시" in emitted[0].body
 
-                # Invoke `agy-pulse android action` in a worker thread while fake device answers command
+                # Invoke `biseo android action` in a worker thread while fake device answers command
                 received_cmds: list[dict] = []
 
                 async def _device_responder() -> None:
@@ -1425,7 +1425,7 @@ for line in sys.stdin:
         fake_bin.write_text(hang_agy, encoding="utf-8")
         os.chmod(fake_bin, stat.S_IRWXU)
 
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = False
         cfg.agy.binary = str(fake_bin)
         cfg.agy.triage_enabled = False
@@ -1435,7 +1435,7 @@ for line in sys.stdin:
         cfg.android.token_env = "TEST_ANDROID_TOKEN"
         cfg.android.require_auth = True
 
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         emitted: list[Event] = []
 
         async def _capture_emit(ev: Event) -> None:
@@ -1494,7 +1494,7 @@ for line in sys.stdin:
                     daemon.hook_server.evaluate_and_approve(
                         lane="main",
                         tool_name="run_command",
-                        tool_args={"CommandLine": 'agy-pulse android dismiss --key "k1"'},
+                        tool_args={"CommandLine": 'biseo android dismiss --key "k1"'},
                     )
                 )
                 seen_appr_req = False

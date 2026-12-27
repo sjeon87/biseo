@@ -11,21 +11,21 @@ from pathlib import Path
 from urllib import error as urlerror, request as urlrequest
 from zoneinfo import ZoneInfo
 
-from agy_pulse.config import (
+from biseo.config import (
     CalendarSensorConfig,
     CalendarSourceConfig,
     ScheduleSensorConfig,
     WebhookRouteConfig,
     WebhookSensorConfig,
 )
-from agy_pulse.sensors.calendar import CalendarSensor
-from agy_pulse.sensors.cron import next_cron_time, parse_oneshot_time
-from agy_pulse.sensors.email import _extract_preview
-from agy_pulse.sensors.ics import parse_ics_events
-from agy_pulse.sensors.schedule import ScheduleSensor
-from agy_pulse.sensors.webhook import WebhookSensor
-from agy_pulse.store import PulseStore
-from agy_pulse.types import Event
+from biseo.sensors.calendar import CalendarSensor
+from biseo.sensors.cron import next_cron_time, parse_oneshot_time
+from biseo.sensors.email import _extract_preview
+from biseo.sensors.ics import parse_ics_events
+from biseo.sensors.schedule import ScheduleSensor
+from biseo.sensors.webhook import WebhookSensor
+from biseo.store import BiseoStore
+from biseo.types import Event
 
 
 def test_cron_and_oneshot_parser() -> None:
@@ -41,7 +41,7 @@ def test_cron_and_oneshot_parser() -> None:
 
 def test_schedule_sensor_once_and_cron(tmp_path: Path) -> None:
     async def _run() -> None:
-        store = PulseStore(tmp_path / "pulse.db")
+        store = BiseoStore(tmp_path / "biseo.db")
         try:
             now = datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
             j_once = store.add_schedule(
@@ -120,7 +120,7 @@ def test_ics_rrule_and_calendar_sensor(tmp_path: Path) -> None:
     assert events[0].location == "회의실 A"
 
     async def _run() -> None:
-        store = PulseStore(tmp_path / "pulse.db")
+        store = BiseoStore(tmp_path / "biseo.db")
         try:
             cfg = CalendarSensorConfig(
                 enabled=True,

@@ -12,18 +12,18 @@ import sys
 
 import pytest
 
-from agy_pulse.claude_pipe import ClaudePipeWorker
-from agy_pulse.codex_pipe import CodexPipeWorker
-from agy_pulse.config import PolicyConfig, PulseConfig, load_config
-from agy_pulse.daemon import PulseDaemon
-from agy_pulse.hook_server import HookServer
-from agy_pulse.pipe_factory import create_pipe_worker
-from agy_pulse.policy import PolicyEngine, normalize_shell_command
-from agy_pulse.router import EventRouter
-from agy_pulse.store import PulseStore
-from agy_pulse.telegram import TelegramClient
-from agy_pulse.types import ActiveTurnContext, ApprovalRequest, Event, Priority, TrustLevel
-from agy_pulse.workspace import ensure_workspaces
+from biseo.claude_pipe import ClaudePipeWorker
+from biseo.codex_pipe import CodexPipeWorker
+from biseo.config import PolicyConfig, BiseoConfig, load_config
+from biseo.daemon import BiseoDaemon
+from biseo.hook_server import HookServer
+from biseo.pipe_factory import create_pipe_worker
+from biseo.policy import PolicyEngine, normalize_shell_command
+from biseo.router import EventRouter
+from biseo.store import BiseoStore
+from biseo.telegram import TelegramClient
+from biseo.types import ActiveTurnContext, ApprovalRequest, Event, Priority, TrustLevel
+from biseo.workspace import ensure_workspaces
 
 
 def _turn(trust: TrustLevel, source: str = "telegram") -> ActiveTurnContext:
@@ -39,7 +39,7 @@ for i, a in enumerate(args):
     if a == "--resume" and i + 1 < len(args):
         sess_id = args[i + 1]
 
-lane = os.environ.get("AGY_PULSE_LANE", "main")
+lane = os.environ.get("BISEO_LANE", "main")
 print(json.dumps({{"type": "system", "subtype": "init", "session_id": sess_id, "cwd": os.getcwd()}}), flush=True)
 
 turns = 0
@@ -98,7 +98,7 @@ import json, os, sys
 
 # Expect `codex app-server ...`
 assert len(sys.argv) >= 2 and sys.argv[1] == "app-server", f"bad argv: {{sys.argv}}"
-lane = os.environ.get("AGY_PULSE_LANE", "main")
+lane = os.environ.get("BISEO_LANE", "main")
 thread_id = "codex-thread-9999"
 saved_dev_instructions = ""
 turns = 0
@@ -238,8 +238,8 @@ triage_model = "gemini-4-hydrogen-low"
 
 
 def test_openrouter_pipe_worker_provider_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from agy_pulse import env as env_mod
-    from agy_pulse.openrouter_pipe import OpenRouterPipeWorker
+    from biseo import env as env_mod
+    from biseo.openrouter_pipe import OpenRouterPipeWorker
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key")
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tg-secret")
@@ -249,7 +249,7 @@ def test_openrouter_pipe_worker_provider_wiring(tmp_path: Path, monkeypatch: pyt
         env_mod.LOADED_DOTENV_KEYS | {"OPENROUTER_API_KEY", "TELEGRAM_BOT_TOKEN"},
     )
 
-    cfg = PulseConfig(home_dir=tmp_path / "pulse")
+    cfg = BiseoConfig(home_dir=tmp_path / "biseo")
     cfg.agy.backend = "openrouter"
     cfg.agy.main_model = "deepseek/deepseek-v4.1-flash-1214"
 
@@ -271,7 +271,7 @@ def test_openrouter_pipe_worker_provider_wiring(tmp_path: Path, monkeypatch: pyt
     env = worker.build_env()
     assert env["OPENROUTER_API_KEY"] == "sk-or-test-key"
     assert "TELEGRAM_BOT_TOKEN" not in env
-    assert env["AGY_PULSE_BACKEND"] == "openrouter"
+    assert env["BISEO_BACKEND"] == "openrouter"
 
     # Base codex backend must not gain OpenRouter provider overrides.
     cfg.agy.backend = "codex"
@@ -308,7 +308,7 @@ def test_cross_backend_policy_engine(tmp_path: Path) -> None:
 
 def test_claude_and_codex_hook_scripts_e2e(tmp_path: Path) -> None:
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         main_ws, triage_ws, _ = ensure_workspaces(cfg)
         assert (main_ws / "CLAUDE.md").is_file()
         assert cfg.claude_settings_path("main").is_file()
@@ -321,7 +321,7 @@ def test_claude_and_codex_hook_scripts_e2e(tmp_path: Path) -> None:
         ensure_workspaces(cfg)
         assert (main_ws / "CLAUDE.md").read_text(encoding="utf-8") == "# custom claude\n"
 
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         policy = PolicyEngine(cfg.policy, home_dir=cfg.home_dir, workspace_dir=main_ws)
 
         async def _approve(req: ApprovalRequest) -> None:
@@ -338,7 +338,7 @@ def test_claude_and_codex_hook_scripts_e2e(tmp_path: Path) -> None:
         )
         await hook_server.start()
         try:
-            env = dict(os.environ, AGY_PULSE_SOCKET=str(cfg.socket_path), AGY_PULSE_LANE="main")
+            env = dict(os.environ, BISEO_SOCKET=str(cfg.socket_path), BISEO_LANE="main")
             claude_hook = main_ws / ".claude" / "hooks" / "pre_tool.py"
             codex_hook = main_ws / ".codex" / "hooks" / "pre_tool.py"
 
@@ -351,7 +351,7 @@ def test_claude_and_codex_hook_scripts_e2e(tmp_path: Path) -> None:
             assert dec1 == "allow"
 
             # 2. Claude PreToolUse on triage lane -> denied immediately without IPC
-            triage_env = dict(env, AGY_PULSE_LANE="triage")
+            triage_env = dict(env, BISEO_LANE="triage")
             r_tri = subprocess.run([sys.executable, str(claude_hook)], input=payload, text=True, capture_output=True, env=triage_env, check=False)
             assert json.loads(r_tri.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
@@ -375,13 +375,13 @@ def test_claude_and_codex_hook_scripts_e2e(tmp_path: Path) -> None:
 def test_claude_pipe_worker_and_router_redaction(tmp_path: Path) -> None:
     async def _run() -> None:
         fake_claude = _make_script(tmp_path, "fake_claude", FAKE_CLAUDE_SCRIPT)
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.backend = "claude"
         cfg.agy.binary = str(fake_claude)
         cfg.telegram.chat_id = "chat1"
 
         main_ws, triage_ws, _ = ensure_workspaces(cfg)
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         tg = _DummyTelegram(cfg.telegram, store=store, attachments_dir=main_ws / "inbox" / "attachments")
 
         main_pipe = create_pipe_worker(cfg, lane="main", workspace_dir=main_ws)
@@ -426,7 +426,7 @@ def test_claude_pipe_worker_and_router_redaction(tmp_path: Path) -> None:
 def test_codex_pipe_worker_approvals_and_memory_injection(tmp_path: Path) -> None:
     async def _run() -> None:
         fake_codex = _make_script(tmp_path, "fake_codex", FAKE_CODEX_SCRIPT)
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.agy.backend = "codex"
         cfg.agy.binary = str(fake_codex)
         cfg.telegram.chat_id = "chat1"
@@ -434,7 +434,7 @@ def test_codex_pipe_worker_approvals_and_memory_injection(tmp_path: Path) -> Non
         main_ws, triage_ws, _ = ensure_workspaces(cfg)
         (main_ws / "memory" / "MEMORY.md").write_text("# Durable Memory\n- CANARY_MEM_42\n", encoding="utf-8")
 
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         policy = PolicyEngine(cfg.policy, home_dir=cfg.home_dir, workspace_dir=main_ws)
         seen_approvals: list[ApprovalRequest] = []
 
@@ -512,9 +512,9 @@ def test_codex_pipe_worker_approvals_and_memory_injection(tmp_path: Path) -> Non
 
 def test_daemon_backend_telegram_command(tmp_path: Path) -> None:
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = False
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         try:
             assert daemon.main_pipe.backend == "agy"
             r_get = await daemon.handle_telegram_command("c1", "/backend", "")
@@ -627,7 +627,7 @@ for line in sys.stdin:
     async def _run() -> None:
         # 1. Claude cancel preserves session_id and resumes cleanly
         fake_claude = _make_script(tmp_path, "fake_claude_hang", hang_claude)
-        cfg_cl = PulseConfig(home_dir=tmp_path / "pulse_cl")
+        cfg_cl = BiseoConfig(home_dir=tmp_path / "biseo_cl")
         cfg_cl.agy.backend = "claude"
         cfg_cl.agy.binary = str(fake_claude)
         ws_cl, _, _ = ensure_workspaces(cfg_cl)
@@ -657,7 +657,7 @@ for line in sys.stdin:
 
         # 2. Codex graceful turn/interrupt keeps warm PID; stuck fallback kills and resumes thread
         fake_codex = _make_script(tmp_path, "fake_codex_hang", interruptible_codex)
-        cfg_cx = PulseConfig(home_dir=tmp_path / "pulse_cx")
+        cfg_cx = BiseoConfig(home_dir=tmp_path / "biseo_cx")
         cfg_cx.agy.backend = "codex"
         cfg_cx.agy.binary = str(fake_codex)
         ws_cx, _, _ = ensure_workspaces(cfg_cx)

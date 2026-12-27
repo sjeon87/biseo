@@ -6,12 +6,12 @@ import asyncio
 from pathlib import Path
 import pytest
 
-from agy_pulse.cli import main as cli_main
-from agy_pulse.config import PulseConfig
-from agy_pulse.daemon import PulseDaemon
-from agy_pulse.env import ProcessLock
-from agy_pulse.service import build_plist
-from agy_pulse.telegram import _split_chunks
+from biseo.cli import main as cli_main
+from biseo.config import BiseoConfig
+from biseo.daemon import BiseoDaemon
+from biseo.env import ProcessLock
+from biseo.service import build_plist
+from biseo.telegram import _split_chunks
 
 
 def test_split_chunks_respects_limit() -> None:
@@ -22,7 +22,7 @@ def test_split_chunks_respects_limit() -> None:
 
 
 def test_process_lock_prevents_duplicates(tmp_path: Path) -> None:
-    lock_path = tmp_path / "pulse.lock"
+    lock_path = tmp_path / "biseo.lock"
     l1 = ProcessLock(lock_path)
     l2 = ProcessLock(lock_path)
     l1.acquire()
@@ -38,12 +38,12 @@ def test_process_lock_prevents_duplicates(tmp_path: Path) -> None:
 
 def test_daemon_telegram_remote_commands(tmp_path: Path) -> None:
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = False
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         try:
             r_status = await daemon.handle_telegram_command("c1", "/status", "")
-            assert r_status and "agy-pulse 상태" in r_status
+            assert r_status and "Biseo 상태" in r_status
 
             r_stop = await daemon.handle_telegram_command("c1", "/stop", "")
             assert r_stop and daemon.is_kill_switch() is True
@@ -82,7 +82,7 @@ def test_daemon_telegram_remote_commands(tmp_path: Path) -> None:
 
 
 def test_launchd_plist_and_cli_init_schedule(tmp_path: Path) -> None:
-    home = tmp_path / "pulse"
+    home = tmp_path / "biseo"
     assert cli_main(["--home", str(home), "init"]) == 0
     assert (home / "config.toml").is_file()
     assert (home / ".env").is_file()
@@ -93,23 +93,23 @@ def test_launchd_plist_and_cli_init_schedule(tmp_path: Path) -> None:
     assert cli_main(["--home", str(home), "schedule", "list"]) == 0
     assert cli_main(["--home", str(home), "status"]) == 0
 
-    plist = build_plist(PulseConfig(home_dir=home))
-    assert plist["Label"] == "com.agy-pulse.daemon"
+    plist = build_plist(BiseoConfig(home_dir=home))
+    assert plist["Label"] == "com.biseo.daemon"
     assert plist["KeepAlive"] is True
-    assert "AGY_PULSE_HOME" in plist["EnvironmentVariables"]
+    assert "BISEO_HOME" in plist["EnvironmentVariables"]
 
 
 def test_telegram_always_allow_card_callback_and_cli_allowlist(tmp_path: Path, monkeypatch) -> None:
-    from agy_pulse.types import ApprovalRequest, TrustLevel
+    from biseo.types import ApprovalRequest, TrustLevel
 
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = True
         cfg.telegram.chat_id = "1001"
         cfg.telegram.allowed_users = ["42"]
         monkeypatch.setenv(cfg.telegram.token_env, "123456:fake-bot-token")
 
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
         sent_payloads: list[tuple[str, dict]] = []
 
         async def _fake_api(method: str, payload: dict | None = None, **kwargs):
@@ -201,13 +201,13 @@ def test_telegram_always_allow_card_callback_and_cli_allowlist(tmp_path: Path, m
 
 
 def test_android_typing_cleared_after_non_android_approval_and_multi_device(tmp_path: Path, monkeypatch) -> None:
-    from agy_pulse.types import ActiveTurnContext, ApprovalRequest, TrustLevel
+    from biseo.types import ActiveTurnContext, ApprovalRequest, TrustLevel
 
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = False
         cfg.android.enabled = True
-        daemon = PulseDaemon(cfg)
+        daemon = BiseoDaemon(cfg)
 
         typing_calls: list[tuple[bool, str, str | None]] = []
         resolved_cards: list[tuple[str, bool, str]] = []
@@ -320,19 +320,19 @@ def test_android_typing_cleared_after_non_android_approval_and_multi_device(tmp_
 
 
 def test_telegram_api_call_does_not_retry_permanent_4xx_but_retries_transient(tmp_path: Path, monkeypatch) -> None:
-    from agy_pulse.store import PulseStore
-    from agy_pulse.telegram import TelegramClient, TelegramError
+    from biseo.store import BiseoStore
+    from biseo.telegram import TelegramClient, TelegramError
 
     async def _run() -> None:
-        cfg = PulseConfig(home_dir=tmp_path / "pulse")
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
         cfg.telegram.enabled = True
-        store = PulseStore(cfg.db_path)
+        store = BiseoStore(cfg.db_path)
         client = TelegramClient(cfg.telegram, store=store, attachments_dir=tmp_path / "att")
 
         async def _no_sleep(_delay: float) -> None:
             return None
 
-        monkeypatch.setattr("agy_pulse.telegram.asyncio.sleep", _no_sleep)
+        monkeypatch.setattr("biseo.telegram.asyncio.sleep", _no_sleep)
 
         try:
             # 1. Permanent 403 -> invoked once (no retry)

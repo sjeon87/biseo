@@ -7,7 +7,7 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.agypulse.companion.protocol.**$$serializer { *; }
--keepclassmembers class com.agypulse.companion.protocol.** {
+-keep,includedescriptorclasses class com.biseo.companion.protocol.**$$serializer { *; }
+-keepclassmembers class com.biseo.companion.protocol.** {
     *** Companion;
 }

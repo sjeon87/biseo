@@ -9,5 +9,5 @@
     android:canTakeScreenshot="true"
     android:description="@string/accessibility_service_desc"
     android:notificationTimeout="100"
-    android:settingsActivity="com.agypulse.companion.ui.MainActivity"
+    android:settingsActivity="com.biseo.companion.ui.MainActivity"
     tools:targetApi="r" />

@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "AgyPulseCompanion"
+rootProject.name = "BiseoCompanion"
 include(":app")

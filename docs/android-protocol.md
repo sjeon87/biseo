@@ -1,9 +1,9 @@
-# agy-pulse Android Bridge Protocol (v1)
+# Biseo Android Bridge Protocol (v1)
 
-`agy-pulse`와 안드로이드 동반 앱(`agy-pulse Companion`) 사이의 양방향 통신 프로토콜 명세입니다.
+`biseo`와 안드로이드 동반 앱(`Biseo Companion`) 사이의 양방향 통신 프로토콜 명세입니다.
 
 - **전송 계층**: 단일 영구 WebSocket 연결 (`GET /ws`, RFC 6455) + 동일 포트 HTTP 헬스체크 (`GET /healthz`)
-- **인증**: HTTP Upgrade 요청 헤더 `Authorization: Bearer <token>` 또는 `X-Android-Token: <token>` (`PULSE_ANDROID_TOKEN`, 상수시간 비교)
+- **인증**: HTTP Upgrade 요청 헤더 `Authorization: Bearer <token>` 또는 `X-Android-Token: <token>` (`BISEO_ANDROID_TOKEN`, 상수시간 비교)
 - **네트워크**: Tailscale / 사설 LAN 직결(`ws://`) 및 리버스 프록시/Tailscale Serve(`wss://`) 모두 지원
 - **인코딩**: UTF-8 JSON 텍스트 프레임, 모든 메시지에 `"v": 1`과 `"type"` 포함
 - **확장성**: 디바이스가 연결 직후 `hello` 프레임으로 지원하는 센서(`sensors`)와 도구/행동(`capabilities`) 목록을 광고하고, 데몬은 동일한 WebSocket 연결로 `command` 프레임을 내려보내 `command_result`를 수신합니다.
@@ -213,7 +213,7 @@
 {
   "v": 1,
   "type": "hello_ack",
-  "server": "agy-pulse",
+  "server": "biseo",
   "server_version": "0.1.0",
   "protocol_version": 1,
   "session_id": "asess_a1b2c3d4",
@@ -422,11 +422,11 @@ LLM 트리아지나 메인 파이프를 깨우지 않고 데몬의 최신 기기
 
 ## 4. 보안 모델 (이중 방어)
 
-1. **전송 인증**: `PULSE_ANDROID_TOKEN` Bearer 토큰 필수 (`require_auth = true` 기본값, 토큰 미설정 시 fail-closed).
+1. **전송 인증**: `BISEO_ANDROID_TOKEN` Bearer 토큰 필수 (`require_auth = true` 기본값, 토큰 미설정 시 fail-closed).
 2. **프롬프트 인젝션 격리**: 알림 이벤트는 기본적으로 `trust = "untrusted"`로 라우팅되어 트리아지 파이프(도구 완전 차단)를 먼저 거칩니다.
 3. **데몬 측 `PreToolUse` 정책 게이트**:
-   - 패시브 조회(`agy-pulse android devices|status|notifications|capabilities`): 항상 자동 허용
-   - 화면 캡쳐·UI 트리 조회(`agy-pulse android call screen.capture`, `agy-pulse android call ui.tree`): 신뢰 턴(`hybrid`/`autonomous`, `allow_trusted_android_reads = true`)에서는 자동 허용(`--out`은 워크스페이스 내부 경로만 자동 허용), 비신뢰 알림·이메일·웹훅 턴에서는 **승인 필수**
+   - 패시브 조회(`biseo android devices|status|notifications|capabilities`): 항상 자동 허용
+   - 화면 캡쳐·UI 트리 조회(`biseo android call screen.capture`, `biseo android call ui.tree`): 신뢰 턴(`hybrid`/`autonomous`, `allow_trusted_android_reads = true`)에서는 자동 허용(`--out`은 워크스페이스 내부 경로만 자동 허용), 비신뢰 알림·이메일·웹훅 턴에서는 **승인 필수**
    - 쓰기/조작 명령(`reply`, `action`, `dismiss`, `open`, `ui.tap`, `ui.swipe`, `ui.input_text`, `device.key`, `app.launch` 등): 하이브리드 정책에 따라 **텔레그램/앱 인라인 승인(`✅ 승인` / `❌ 거절`)** 필수, `/stop` 킬 스위치 활성 시 즉시 차단
    - 선택적 자동 허용: `[policy]`에서 `allow_android_actions = ["dismiss", "action"]`(신뢰 턴) 또는 `allow_untrusted_android_actions = ["dismiss"]`(비신뢰 알림 턴 포함)를 지정하면, 따옴표 안전 셸 파서로 알림 키의 `|` 문자를 안전하게 검증한 뒤 승인 카드 없이 실행할 수 있습니다. (폰 측 전역/앱별 보안 스위치가 2차 방어선으로 계속 작동합니다.)
 4. **기기 측 안전 스위치 (전역 + 앱별 예외 + 분할화면 차단)**:
@@ -442,4 +442,4 @@ LLM 트리아지나 메인 파이프를 깨우지 않고 데몬의 최신 기기
 
 1. Android 측 `ActionRegistry`에 `ActionHandler` 구현체 1개를 등록하고 `ActionCapability(name, kind, description, paramsSchema)`를 선언합니다.
 2. 기기가 연결될 때 `hello.capabilities`에 자동 포함되어 데몬에 광고됩니다.
-3. 데몬/에이전트는 `agy-pulse android capabilities`로 사용 가능한 행동 목록을 발견하고 `agy-pulse android call <action> --params '{...}'`로 호출합니다.
+3. 데몬/에이전트는 `biseo android capabilities`로 사용 가능한 행동 목록을 발견하고 `biseo android call <action> --params '{...}'`로 호출합니다.
