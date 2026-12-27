@@ -1594,6 +1594,14 @@ private fun ApprovalCardItem(
                 style = MaterialTheme.typography.labelSmall,
                 color = c.textMuted,
             )
+            if (msg.approvalRuleHint.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "저장 패턴: ${msg.approvalRuleHint}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = c.textMuted,
+                )
+            }
         }
 
         Spacer(Modifier.height(10.dp))

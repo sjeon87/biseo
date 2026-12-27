@@ -152,3 +152,11 @@ class ApprovalRequest:
     @property
     def can_always_allow(self) -> bool:
         return bool(self.allow_rule_type and self.allow_rule_pattern)
+
+    @property
+    def allow_rule_hint(self) -> str:
+        """Compact preview of the rule that 'always allow' would save (type + pattern)."""
+        if not self.can_always_allow:
+            return ""
+        pattern = self.allow_rule_pattern.replace("\r", " ").replace("\n", " ")
+        return f"{self.allow_rule_type}: {pattern}"

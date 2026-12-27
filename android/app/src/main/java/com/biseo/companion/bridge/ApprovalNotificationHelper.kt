@@ -49,6 +49,7 @@ object ApprovalNotificationHelper {
     const val EXTRA_TURN_TRUST = "extra_turn_trust"
     const val EXTRA_CAN_ALWAYS_ALLOW = "extra_can_always_allow"
     const val EXTRA_ALLOW_RULE_LABEL = "extra_allow_rule_label"
+    const val EXTRA_ALLOW_RULE_HINT = "extra_allow_rule_hint"
     const val EXTRA_ALLOW_RULE_SCOPE = "extra_allow_rule_scope"
     const val EXTRA_TIMESTAMP_MS = "extra_timestamp_ms"
 
@@ -122,6 +123,9 @@ object ApprovalNotificationHelper {
                     "신뢰 턴"
                 }
                 add("항상 허용 시: ${frame.allowRuleLabel.trim().take(120)} ($scopeLabel)")
+                if (frame.allowRuleHint.isNotBlank()) {
+                    add("저장 패턴: ${frame.allowRuleHint.trim().take(200)}")
+                }
             }
             add("출처: $source ($trustLabel)")
             if (frame.approvalId.isNotBlank()) {
@@ -300,6 +304,7 @@ object ApprovalNotificationHelper {
             policyReason = intent.getStringExtra(EXTRA_POLICY_REASON).orEmpty(),
             canAlwaysAllow = intent.getBooleanExtra(EXTRA_CAN_ALWAYS_ALLOW, false),
             allowRuleLabel = intent.getStringExtra(EXTRA_ALLOW_RULE_LABEL).orEmpty(),
+            allowRuleHint = intent.getStringExtra(EXTRA_ALLOW_RULE_HINT).orEmpty(),
             allowRuleScope = intent.getStringExtra(EXTRA_ALLOW_RULE_SCOPE).orEmpty(),
             timestampMs = intent.getLongExtra(EXTRA_TIMESTAMP_MS, System.currentTimeMillis()),
         )
@@ -346,6 +351,7 @@ object ApprovalNotificationHelper {
             putExtra(EXTRA_TURN_TRUST, frame.turnTrust)
             putExtra(EXTRA_CAN_ALWAYS_ALLOW, frame.canAlwaysAllow)
             putExtra(EXTRA_ALLOW_RULE_LABEL, frame.allowRuleLabel.take(160))
+            putExtra(EXTRA_ALLOW_RULE_HINT, frame.allowRuleHint.take(260))
             putExtra(EXTRA_ALLOW_RULE_SCOPE, frame.allowRuleScope)
             putExtra(EXTRA_TIMESTAMP_MS, frame.timestampMs)
         }

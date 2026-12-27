@@ -226,7 +226,10 @@ class TelegramClient:
         rule_line = ""
         if req.can_always_allow:
             scope_txt = "비신뢰 포함" if req.allow_rule_trust_scope == "any" else "신뢰 턴"
-            rule_line = f"• 항상 허용 시: {req.allow_rule_label} ({scope_txt})\n"
+            rule_line = (
+                f"• 항상 허용 시: {req.allow_rule_label} ({scope_txt})\n"
+                f"• 저장 패턴: {req.allow_rule_hint}\n"
+            )
         text = (
             f"🔐 도구 실행 승인 요청 [{req.id}]\n"
             f"• 출처: {req.turn_source} ({trust_badge})\n"

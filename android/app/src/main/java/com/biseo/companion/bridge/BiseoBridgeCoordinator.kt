@@ -764,6 +764,7 @@ class BiseoBridgeCoordinator(
                             approvalReason = frame.effectivePolicyReason,
                             approvalRequestReason = frame.requestReason,
                             approvalRuleLabel = if (frame.canAlwaysAllow) frame.allowRuleLabel else "",
+                            approvalRuleHint = if (frame.canAlwaysAllow) frame.allowRuleHint else "",
                             approvalRuleScope = if (frame.canAlwaysAllow) frame.allowRuleScope else "",
                             timestampMs = frame.timestampMs,
                         ),

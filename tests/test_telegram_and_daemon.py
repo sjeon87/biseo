@@ -144,6 +144,7 @@ def test_telegram_always_allow_card_callback_and_cli_allowlist(tmp_path: Path, m
             assert kb1[1][0]["callback_data"] == "apr:apr_tg1:always"
             assert "• 요청 이유: 변경된 설정 파일 커밋" in payload1["text"]
             assert "항상 허용 시: 셸 명령 (git commit)" in payload1["text"]
+            assert "저장 패턴: shell_prefix: git commit" in payload1["text"]
 
             # Card WITHOUT can_always_allow or request_reason has only Approve / Reject row and omits request_reason bullet
             req_unsafe = ApprovalRequest(

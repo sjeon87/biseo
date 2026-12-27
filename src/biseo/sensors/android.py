@@ -682,6 +682,7 @@ class AndroidSensor(Sensor):
             "turn_trust": req.turn_trust.value,
             "can_always_allow": req.can_always_allow,
             "allow_rule_label": req.allow_rule_label,
+            "allow_rule_hint": req.allow_rule_hint,
             "allow_rule_scope": req.allow_rule_trust_scope,
             "timestamp_ms": int(req.created_at.timestamp() * 1000),
         }

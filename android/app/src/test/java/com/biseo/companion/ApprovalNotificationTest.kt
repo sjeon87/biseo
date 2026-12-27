@@ -72,6 +72,7 @@ class ApprovalNotificationTest {
             turnTrust = "untrusted",
             canAlwaysAllow = true,
             allowRuleLabel = "안드로이드 ui.tap",
+            allowRuleHint = "android_action: ui.tap",
             allowRuleScope = "any",
             timestampMs = 1797663006000L,
         )
@@ -83,6 +84,7 @@ class ApprovalNotificationTest {
         assertTrue(untrusted.expandedText.startsWith("요청 이유: 사용자 답장 전송 버튼 탭"))
         assertTrue(untrusted.expandedText.contains("사유: 외부 이벤트 턴에서 화면 조작 도구 실행"))
         assertTrue(untrusted.expandedText.contains("항상 허용 시: 안드로이드 ui.tap (비신뢰 포함)"))
+        assertTrue(untrusted.expandedText.contains("저장 패턴: android_action: ui.tap"))
         assertTrue(untrusted.expandedText.contains("출처: android (⚠️ 외부/비신뢰)"))
         assertTrue(untrusted.expandedText.contains("ID: apr_abcd1234"))
         assertFalse(untrusted.publicText.contains("ui.tap"))
@@ -96,6 +98,7 @@ class ApprovalNotificationTest {
             policyReason = "",
             canAlwaysAllow = false,
             allowRuleLabel = "",
+            allowRuleHint = "",
             allowRuleScope = "",
         )
         val trusted = ApprovalNotificationHelper.formatApprovalContent(trustedFrame)
@@ -104,6 +107,7 @@ class ApprovalNotificationTest {
         assertFalse(trusted.expandedText.contains("요청 이유:"))
         assertFalse(trusted.expandedText.contains("사유:"))
         assertFalse(trusted.expandedText.contains("항상 허용 시:"))
+        assertFalse(trusted.expandedText.contains("저장 패턴:"))
     }
 
     @Test

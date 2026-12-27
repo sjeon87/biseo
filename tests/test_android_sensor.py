@@ -829,6 +829,7 @@ def test_android_chat_attachments_sync_proactive_and_approval_roundtrip(tmp_path
             assert tap_req_frame is not None
             assert tap_req_frame["can_always_allow"] is True
             assert tap_req_frame["allow_rule_label"] == "안드로이드 ui.tap"
+            assert tap_req_frame["allow_rule_hint"] == "android_action: ui.tap"
             assert tap_req_frame["allow_rule_scope"] == "trusted"
 
             await ws.send_json(

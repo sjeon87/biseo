@@ -180,6 +180,7 @@ sealed interface IncomingServerFrame {
         val policyReason: String = "",
         val canAlwaysAllow: Boolean = false,
         val allowRuleLabel: String = "",
+        val allowRuleHint: String = "",
         val allowRuleScope: String = "",
         val timestampMs: Long,
     ) : IncomingServerFrame {
@@ -500,6 +501,7 @@ object ProtocolCodec {
                 policyReason = obj["policy_reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 canAlwaysAllow = obj["can_always_allow"]?.jsonPrimitive?.booleanOrNull ?: false,
                 allowRuleLabel = obj["allow_rule_label"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                allowRuleHint = obj["allow_rule_hint"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 allowRuleScope = obj["allow_rule_scope"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 timestampMs = obj["timestamp_ms"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis(),
             )
