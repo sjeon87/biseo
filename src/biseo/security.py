@@ -202,6 +202,7 @@ _SHELL_CONTROL_AND_STATE_WORDS: frozenset[str] = frozenset(
 )
 
 _MAX_COMPOUND_SEGMENTS = 16
+_HEREDOC_DELIM_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,10 +214,17 @@ class SafeShellRedirect:
 
 
 @dataclass(frozen=True, slots=True)
+class SafeHeredoc:
+    fd: int | None  # 0 or None for stdin here-docs
+    delimiter: str  # literal quoted delimiter; the body is never expanded
+
+
+@dataclass(frozen=True, slots=True)
 class SafeShellSegment:
     argv: tuple[str, ...]
     redirects: tuple[SafeShellRedirect, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
+    heredocs: tuple[SafeHeredoc, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +410,61 @@ def parse_safe_single_command(command: str) -> list[str] | None:
     return [w.text for w in rest]
 
 
+def _parse_heredoc_delimiter(command: str, start: int) -> tuple[str, int] | None:
+    """Parse a quoted literal here-doc delimiter right after `<<` (e.g. `<<'EOF'`, `<<"EOF"`).
+
+    Only quoted delimiters are accepted so the here-doc body is passed to the command as
+    literal stdin text without shell expansion. Returns (delimiter, index_after_delimiter).
+    """
+    n = len(command)
+    j = start
+    while j < n and command[j] in (" ", "\t"):
+        j += 1
+    if j >= n or command[j] not in ("'", '"'):
+        return None
+    quote = command[j]
+    j += 1
+    body_start = j
+    while j < n and command[j] != quote:
+        if command[j] in ("\\", "$", "`", "\n", "\r"):
+            return None
+        j += 1
+    if j >= n:
+        return None
+    delimiter = command[body_start:j]
+    if not _HEREDOC_DELIM_RE.match(delimiter):
+        return None
+    j += 1
+    if j < n and command[j] not in " \t\n;|&<>":
+        return None
+    return delimiter, j
+
+
+def _consume_heredoc_bodies(command: str, start: int, delimiters: list[str]) -> int | None:
+    """Skip here-doc bodies starting right after the declaring newline.
+
+    Returns the index right after the last delimiter line (its trailing newline included, if
+    present), or None when a delimiter line is missing before the end of the command.
+    """
+    pos = start
+    n = len(command)
+    for delim in delimiters:
+        while True:
+            if pos >= n:
+                return None
+            nl = command.find("\n", pos)
+            if nl == -1:
+                if command[pos:] != delim:
+                    return None
+                pos = n
+                break
+            if command[pos:nl] == delim:
+                pos = nl + 1
+                break
+            pos = nl + 1
+    return pos
+
+
 def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
     """Parse a bounded, safe compound POSIX/zsh shell command into segments and redirects.
 
@@ -409,6 +472,9 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
     - Simple chains joined by `&&`, `||`, `;`, `|` (up to 16 segments).
     - Bounded redirections per segment: `<`, `0<`, `>`, `1>`, `2>`, `>>`, `1>>`, `2>>`,
       `&>`, `&>>`, and fd duplication `2>&1` / `1>&2`.
+    - Quoted literal here-docs (`<<'EOF'` / `<<"EOF"`) with the declaring command last on its
+      physical line; the literal body is skipped up to a matching delimiter line, and any
+      command after the delimiter line starts a new `;`-separated segment.
     - Strictly validated benign leading env prefixes per segment (e.g. `TZ=Asia/Seoul`,
       `LC_ALL=C`, `NO_COLOR=1`).
     - Quoted literal characters (including multiline single/double-quoted args) with
@@ -418,8 +484,9 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
     - Carriage returns (`\\r`), NUL bytes, unquoted newlines, or backslash-newline continuations.
     - Unquoted comments (`#`), expansions (`$`, `` ` ``), subshells/grouping (`()`, `{}`),
       or double-quoted `$` / `` ` ``.
-    - Background execution (`&`), here-docs/strings (`<<`, `<<<`), read-write (`<>`),
-      clobber (`>|`), non-standard fds, or ambiguous `>&` file targets.
+    - Background execution (`&`), unquoted or unterminated here-docs, here-strings (`<<<`),
+      read-write (`<>`), clobber (`>|`), non-standard fds, or ambiguous `>&` file targets.
+    - Here-doc declarations followed by a shell operator on the same line.
     - Empty/dangling operators, bare redirections with no command, disallowed or bare `VAR=val`
       env assignments, or shell reserved words / CWD-mutating builtins (`cd`, `if`, `eval`, etc.).
     - Redirection targets with unquoted glob chars (`*`, `?`, `[`, `]`), newlines, or `~user`.
@@ -432,7 +499,9 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
 
     cur_words: list[_ParsedWord] = []
     cur_redirects: list[SafeShellRedirect] = []
+    cur_heredocs: list[SafeHeredoc] = []
     pending_redir: tuple[int | None, str] | None = None
+    finished_at_line_end = False
 
     buf: list[str] = []
     in_token = False
@@ -500,7 +569,7 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
         return True
 
     def _finish_segment() -> bool:
-        nonlocal cur_words, cur_redirects
+        nonlocal cur_words, cur_redirects, cur_heredocs
         if pending_redir is not None or not cur_words:
             return False
         extracted = _extract_safe_leading_env(cur_words)
@@ -512,12 +581,14 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
                 argv=tuple(w.text for w in cmd_words),
                 redirects=tuple(cur_redirects),
                 env=seg_env,
+                heredocs=tuple(cur_heredocs),
             )
         )
         if len(segments) > _MAX_COMPOUND_SEGMENTS:
             return False
         cur_words = []
         cur_redirects = []
+        cur_heredocs = []
         return True
 
     def _consume_io_number(allowed_fds: tuple[str, ...]) -> tuple[bool, int | None]:
@@ -560,13 +631,47 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
                 buf.append(nxt)
                 in_token = True
                 had_quotes_or_escapes = True
+            elif ch == "\n":
+                if not _finish_word() or pending_redir is not None:
+                    return None
+                if not cur_heredocs:
+                    j = i + 1
+                    while j < n and command[j] in " \t\n":
+                        j += 1
+                    if j < n:
+                        return None
+                    if not _finish_segment():
+                        return None
+                    finished_at_line_end = True
+                    i = n
+                    break
+                delimiters = [h.delimiter for h in cur_heredocs]
+                pos = _consume_heredoc_bodies(command, i + 1, delimiters)
+                if pos is None:
+                    return None
+                if not _finish_segment():
+                    return None
+                j = pos
+                while j < n and command[j] in " \t\n":
+                    j += 1
+                if j >= n:
+                    finished_at_line_end = True
+                    i = n
+                    break
+                operators.append(";")
+                i = j
+                continue
             elif ch in _COMPOUND_ALWAYS_UNSAFE_CHARS:
                 return None
             elif ch == ";":
+                if cur_heredocs:
+                    return None
                 if not _finish_word() or not _finish_segment():
                     return None
                 operators.append(";")
             elif ch == "|":
+                if cur_heredocs:
+                    return None
                 if not _finish_word() or not _finish_segment():
                     return None
                 if i + 1 < n and command[i + 1] == "|":
@@ -578,6 +683,8 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
                     operators.append("|")
             elif ch == "&":
                 if i + 1 < n and command[i + 1] == "&":
+                    if cur_heredocs:
+                        return None
                     if not _finish_word() or not _finish_segment():
                         return None
                     operators.append("&&")
@@ -598,12 +705,25 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
             elif ch == "<":
                 if pending_redir is not None:
                     return None
-                if i + 1 < n and command[i + 1] in ("<", ">", "&"):
+                if i + 1 < n and command[i + 1] == "<":
+                    if i + 2 < n and command[i + 2] == "<":
+                        return None
+                    ok, fd = _consume_io_number(("0",))
+                    if not ok:
+                        return None
+                    parsed_heredoc = _parse_heredoc_delimiter(command, i + 2)
+                    if parsed_heredoc is None:
+                        return None
+                    delimiter, next_i = parsed_heredoc
+                    cur_heredocs.append(SafeHeredoc(fd=fd, delimiter=delimiter))
+                    i = next_i - 1
+                elif i + 1 < n and command[i + 1] in (">", "&"):
                     return None
-                ok, fd = _consume_io_number(("0",))
-                if not ok:
-                    return None
-                pending_redir = (fd, "<")
+                else:
+                    ok, fd = _consume_io_number(("0",))
+                    if not ok:
+                        return None
+                    pending_redir = (fd, "<")
             elif ch == ">":
                 if pending_redir is not None:
                     return None
@@ -664,10 +784,13 @@ def parse_safe_compound_command(command: str) -> SafeCompoundCommand | None:
 
     if state != "none":
         return None
-    if not _finish_word():
+    if cur_heredocs:
         return None
-    if not _finish_segment():
-        return None
+    if not finished_at_line_end:
+        if not _finish_word():
+            return None
+        if not _finish_segment():
+            return None
     if not segments or len(operators) != len(segments) - 1:
         return None
     return SafeCompoundCommand(segments=tuple(segments), operators=tuple(operators))

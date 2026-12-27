@@ -15,6 +15,7 @@ from biseo.config import PolicyConfig, BiseoConfig
 from biseo.hook_server import HookServer
 from biseo.policy import PolicyEngine, build_approval_request_reason
 from biseo.security import (
+    SafeHeredoc,
     SafeShellRedirect,
     is_safe_env_assignment,
     parse_safe_compound_command,
@@ -1353,6 +1354,186 @@ def test_parse_safe_compound_command_and_shell_parity(tmp_path: Path) -> None:
         too_many,
     ):
         assert parse_safe_compound_command(bad) is None, f"Expected None for unsafe compound command: {bad!r}"
+
+
+def test_parse_safe_compound_command_quoted_heredocs(tmp_path: Path) -> None:
+    """Quoted literal here-docs parse with literal bodies; unquoted/operator-mixed forms are rejected."""
+    out_file = tmp_path / "state.json"
+    cmd = (
+        f"cat > {out_file} <<'EOF'\n"
+        '{\n'
+        '  "cmd": "$(id) `id` $HOME",\n'
+        '  "quote": "it\'s"\n'
+        '}\n'
+        "EOF\n"
+    )
+    parsed = parse_safe_compound_command(cmd)
+    assert parsed is not None
+    assert parsed.operators == ()
+    seg = parsed.segments[0]
+    assert seg.argv == ("cat",)
+    assert seg.redirects == (
+        SafeShellRedirect(fd=None, op=">", target=str(out_file), expand_tilde=False),
+    )
+    assert seg.heredocs == (SafeHeredoc(fd=None, delimiter="EOF"),)
+
+    # Real /bin/sh and /bin/zsh parity: quoted bodies are passed through literally.
+    for shell_bin in ("/bin/sh", "/bin/zsh"):
+        if not Path(shell_bin).exists():
+            continue
+        shell_out = tmp_path / f"heredoc_{Path(shell_bin).name}.json"
+        shell_cmd = cmd.replace(str(out_file), str(shell_out))
+        assert parse_safe_compound_command(shell_cmd) is not None
+        subprocess.run([shell_bin, "-c", shell_cmd], check=True)
+        assert shell_out.read_text(encoding="utf-8") == (
+            '{\n  "cmd": "$(id) `id` $HOME",\n  "quote": "it\'s"\n}\n'
+        )
+
+    # Double-quoted delimiters, multiple heredocs, and commands after the delimiter line
+    multi = parse_safe_compound_command("cat <<\"A\" <<'B'\nbody A\nA\nbody B\nB\necho done\n")
+    assert multi is not None
+    assert multi.segments[0].heredocs == (
+        SafeHeredoc(fd=None, delimiter="A"),
+        SafeHeredoc(fd=None, delimiter="B"),
+    )
+    assert multi.operators == (";",)
+    assert multi.segments[1].argv == ("echo", "done")
+
+    # Spaces between `<<` and the quoted delimiter are allowed
+    spaced = parse_safe_compound_command("cat << 'EOF' > /tmp/x\nbody\nEOF\n")
+    assert spaced is not None
+    assert spaced.segments[0].heredocs == (SafeHeredoc(fd=None, delimiter="EOF"),)
+    assert spaced.segments[0].redirects[0].target == "/tmp/x"
+
+    for bad in (
+        "cat <<EOF\nbody\nEOF",          # unquoted delimiter
+        "cat <<'EOF'\nbody\n",           # unterminated body (missing delimiter line)
+        "cat <<'EOF'\nbody\nEOF2\n",     # mismatched delimiter line
+        "cat <<'EOF'",                    # missing body newline
+        "cat <<'EOF' > /tmp/x",          # missing body newline
+        "cat <<'EOF' ; echo ok\nbody\nEOF\n",   # operator after heredoc declaration
+        "cat <<'EOF' && echo ok\nbody\nEOF\n",
+        "cat <<'EOF' | wc -l\nbody\nEOF\n",
+        "cat <<'EOF'x\nbody\nEOF\n",     # junk after delimiter
+        "cat <<''\nbody\nEOF\n",         # empty delimiter
+        "cat <<'E$F'\nbody\nE$F\n",      # disallowed delimiter chars
+        "cat <<<'EOF'\nbody\nEOF\n",     # here-string
+        "<<'EOF'\nbody\nEOF\n",          # no command
+    ):
+        assert parse_safe_compound_command(bad) is None, f"Expected None for unsafe heredoc: {bad!r}"
+
+
+def test_policy_quoted_heredoc_allowlist_and_guards(tmp_path: Path) -> None:
+    """Quoted heredocs into writable dirs derive/auto-approve rules; unsafe targets and interpreters stay gated."""
+    home = tmp_path / "biseo_home"
+    ws = home / "workspace"
+    (ws / "memory").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    store = BiseoStore(home / "biseo.db")
+    try:
+        engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
+        state_file = ws / "memory" / "agy_usage_state.json"
+        cmd = f"cat > {state_file} <<'EOF'\n{{\"quota\": 71}}\nEOF\n"
+
+        # Trusted heredoc write asks first, then derives a shell_prefix rule
+        d0 = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args={"CommandLine": cmd},
+            turn=_turn(TrustLevel.TRUSTED),
+            kill_switch=False,
+        )
+        assert d0.action == "ask"
+
+        spec = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": cmd},
+            trust=TrustLevel.TRUSTED,
+        )
+        assert spec is not None
+        assert spec.rule_type == "shell_prefix"
+        assert spec.pattern == "cat"
+        store.add_allowlist_rule(
+            rule_type=spec.rule_type,
+            pattern=spec.pattern,
+            trust_scope=spec.trust_scope,
+            label=spec.label,
+            created_by="test",
+        )
+
+        d1 = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args={"CommandLine": cmd},
+            turn=_turn(TrustLevel.TRUSTED),
+            kill_switch=False,
+        )
+        assert d1.action == "auto_approve"
+
+        # Untrusted heredoc write to memory/ still requires approval
+        d2 = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args={"CommandLine": cmd},
+            turn=_turn(TrustLevel.UNTRUSTED, "email"),
+            kill_switch=False,
+        )
+        assert d2.action == "ask"
+
+        # Heredoc write outside the allowed dirs must not derive an allowlist rule
+        outside_cmd = f"cat > {outside / 'state.json'} <<'EOF'\n{{}}\nEOF\n"
+        d3 = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args={"CommandLine": outside_cmd},
+            turn=_turn(TrustLevel.TRUSTED),
+            kill_switch=False,
+        )
+        assert d3.action == "ask"
+        assert "리다이렉션" in d3.reason
+        assert engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": outside_cmd},
+            trust=TrustLevel.TRUSTED,
+        ) is None
+
+        # Heredoc writing to a sensitive path is denied
+        sensitive_cmd = f"cat > {home / '.ssh' / 'config'} <<'EOF'\nHost *\nEOF\n"
+        d4 = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args={"CommandLine": sensitive_cmd},
+            turn=_turn(TrustLevel.TRUSTED),
+            kill_switch=False,
+        )
+        assert d4.action == "deny"
+
+        # Interpreters reading stdin from a heredoc can't derive an allowlist rule
+        bash_cmd = "bash <<'EOF'\necho hi\nEOF\n"
+        assert engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": bash_cmd},
+            trust=TrustLevel.TRUSTED,
+        ) is None
+        d5 = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args={"CommandLine": bash_cmd},
+            turn=_turn(TrustLevel.TRUSTED),
+            kill_switch=False,
+        )
+        assert d5.action == "ask"
+
+        # Unquoted heredoc remains rejected and can't derive rules
+        unquoted_cmd = f"cat > {state_file} <<EOF\n{{\"quota\": 71}}\nEOF\n"
+        assert engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": unquoted_cmd},
+            trust=TrustLevel.TRUSTED,
+        ) is None
+    finally:
+        store.close()
 
 
 def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Path) -> None:
