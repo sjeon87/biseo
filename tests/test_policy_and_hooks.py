@@ -520,6 +520,67 @@ def test_hook_server_cancellation_notifies_approval_resolved(tmp_path: Path) -> 
     asyncio.run(_run())
 
 
+def test_schedule_approval_timeout_can_be_disabled(tmp_path: Path) -> None:
+    async def _run_source(source: str) -> dict[str, str]:
+        store = PulseStore(tmp_path / f"pulse-{source}.db")
+        policy = PolicyEngine(
+            PolicyConfig(
+                mode="supervised",
+                approval_timeout_seconds=0.05,
+                schedule_approval_timeout_seconds=0,
+            ),
+            workspace_dir=tmp_path,
+            home_dir=tmp_path,
+            store=store,
+        )
+        requested = asyncio.Event()
+
+        async def _on_req(req) -> None:
+            requested.set()
+
+        turn = ActiveTurnContext(
+            lane="main",
+            turn_id=f"t_{source}",
+            source=source,
+            kind=f"{source}.test",
+            trust=TrustLevel.TRUSTED,
+            summary="approval timeout test",
+        )
+        hook_server = HookServer(
+            socket_path=tmp_path / f"hook-{source}.sock",
+            policy=policy,
+            store=store,
+            get_active_turn=lambda lane: turn,
+            is_kill_switch=lambda: False,
+            on_approval_request=_on_req,
+        )
+        try:
+            task = asyncio.create_task(
+                hook_server.evaluate_and_approve("main", "run_command", {"CommandLine": "agy usage"})
+            )
+            await asyncio.wait_for(requested.wait(), timeout=2.0)
+            if source == "schedule":
+                await asyncio.sleep(0.2)
+                assert not task.done()
+                pending = list(hook_server.pending_requests)
+                assert len(pending) == 1
+                hook_server.resolve_approval(pending[0].id, approved=True, reason="ok")
+                resp = await asyncio.wait_for(task, timeout=2.0)
+                assert resp["decision"] == "auto_approve"
+                return resp
+            resp = await asyncio.wait_for(task, timeout=2.0)
+            assert resp["decision"] == "deny"
+            assert "timed out" in resp["reason"]
+            return resp
+        finally:
+            store.close()
+
+    schedule_resp = asyncio.run(_run_source("schedule"))
+    assert schedule_resp["decision"] == "auto_approve"
+    telegram_resp = asyncio.run(_run_source("telegram"))
+    assert telegram_resp["decision"] == "deny"
+
+
 def test_policy_allow_write_dirs_and_hook_protection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from agy_pulse.config import load_config
 

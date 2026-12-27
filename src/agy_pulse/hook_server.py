@@ -350,16 +350,20 @@ class HookServer:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[tuple[bool, str]] = loop.create_future()
         self._pending[req.id] = (req, fut)
+        timeout = self.policy.cfg.approval_timeout_for_source(turn.source if turn else "")
 
         if self.on_wait_start:
             self.on_wait_start(lane)
         try:
             await self.on_approval_request(req)
-            approved, reason = await asyncio.wait_for(fut, timeout=self.policy.cfg.approval_timeout_seconds)
+            if timeout is None:
+                approved, reason = await fut
+            else:
+                approved, reason = await asyncio.wait_for(fut, timeout=timeout)
         except asyncio.TimeoutError:
             self._pending.pop(req.id, None)
             approved = False
-            reason = f"Approval timed out after {int(self.policy.cfg.approval_timeout_seconds)}s (auto-denied)"
+            reason = f"Approval timed out after {int(timeout)}s (auto-denied)"
         except asyncio.CancelledError:
             self._pending.pop(req.id, None)
             if self.on_approval_resolved:

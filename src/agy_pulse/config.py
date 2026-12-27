@@ -108,6 +108,7 @@ class AgyPipeConfig:
 class PolicyConfig:
     mode: str = "hybrid"  # hybrid | strict | autonomous
     approval_timeout_seconds: float = 240.0
+    schedule_approval_timeout_seconds: float | None = 0.0
     hook_timeout_seconds: int = 300
     allow_read_commands: list[str] = field(
         default_factory=lambda: [
@@ -129,6 +130,15 @@ class PolicyConfig:
     allow_read_mcp_tools: list[str] = field(default_factory=list)
     allow_write_dirs: list[str] = field(default_factory=list)
     deny_path_patterns: list[str] = field(default_factory=list)
+
+    def approval_timeout_for_source(self, source: str) -> float | None:
+        """Return the approval wait timeout for a turn source; None disables the timeout."""
+        timeout = self.approval_timeout_seconds
+        if source == "schedule" and self.schedule_approval_timeout_seconds is not None:
+            timeout = self.schedule_approval_timeout_seconds
+        if timeout is None or timeout <= 0:
+            return None
+        return float(timeout)
 
 
 VALID_QUIET_HOURS_MODES = ("digest", "silent")
@@ -450,6 +460,7 @@ extra_dirs = []                 # 예: ["~/vault"]
 [policy]
 mode = "hybrid"                 # hybrid | strict | autonomous
 approval_timeout_seconds = 240.0
+# schedule_approval_timeout_seconds = 0.0   # 예약 작업 승인 대기 타임아웃(초). 0 이하면 비활성화 (기본 0)
 hook_timeout_seconds = 300
 allow_read_mcp_tools = []       # 예: ["paseo/list_agents", "paseo/get_agent_status"]
 allow_write_dirs = []           # 신뢰 턴에서 승인 없이 파일 쓰기를 허용할 디렉토리 (예: ["~", "~/vault"]; 민감 경로·훅 파일은 항상 차단)
