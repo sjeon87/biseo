@@ -281,6 +281,17 @@ def test_openrouter_pipe_worker_provider_wiring(tmp_path: Path, monkeypatch: pyt
     assert all("model_provider" not in a for a in codex_worker.build_argv())
 
 
+def test_pipe_env_disables_hook_timeout_when_configured_zero(tmp_path: Path) -> None:
+    cfg = BiseoConfig(home_dir=tmp_path / "biseo")
+    assert cfg.policy.hook_timeout_seconds == 0
+    worker = create_pipe_worker(cfg, lane="main", workspace_dir=tmp_path, socket_path=tmp_path / "hook.sock")
+    assert worker.build_env()["BISEO_HOOK_TIMEOUT"] == "0"
+
+    cfg.policy.hook_timeout_seconds = 300
+    worker = create_pipe_worker(cfg, lane="main", workspace_dir=tmp_path, socket_path=tmp_path / "hook.sock")
+    assert worker.build_env()["BISEO_HOOK_TIMEOUT"] == "290"
+
+
 def test_cross_backend_policy_engine(tmp_path: Path) -> None:
     home = tmp_path / "home"
     ws = home / "workspace"

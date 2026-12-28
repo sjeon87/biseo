@@ -36,6 +36,8 @@ def main() -> None:
         _deny(f"PreToolUse stdin parse error (fail-closed): {exc}")
 
     timeout = float(os.environ.get("BISEO_HOOK_TIMEOUT", "290"))
+    if timeout <= 0:
+        timeout = None
     req = json.dumps({"kind": "pre_tool", "lane": lane, "payload": payload}, ensure_ascii=False) + "\\n"
 
     try:
@@ -151,6 +153,8 @@ def main() -> None:
         _emit("deny", f"PreToolUse stdin parse error (fail-closed): {exc}")
 
     timeout = float(os.environ.get("BISEO_HOOK_TIMEOUT", "290"))
+    if timeout <= 0:
+        timeout = None
     req = json.dumps({"kind": "pre_tool", "lane": lane, "payload": payload}, ensure_ascii=False) + "\\n"
 
     try:
@@ -210,6 +214,8 @@ def main() -> None:
         _deny(f"PreToolUse stdin parse error (fail-closed): {exc}")
 
     timeout = float(os.environ.get("BISEO_HOOK_TIMEOUT", "290"))
+    if timeout <= 0:
+        timeout = None
     req = json.dumps({"kind": "pre_tool", "lane": lane, "payload": payload}, ensure_ascii=False) + "\\n"
 
     try:

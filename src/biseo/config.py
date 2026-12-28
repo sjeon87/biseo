@@ -104,12 +104,25 @@ class AgyPipeConfig:
         return raw
 
 
+# Agent CLIs (agy / Claude Code) require a finite timeout in their hook config.
+# When biseo disables the hook timeout (<= 0), advertise an effectively unlimited
+# window that still fits the JS setTimeout ceiling (2^31-1 ms ≈ 24.8 days).
+EFFECTIVELY_UNLIMITED_HOOK_TIMEOUT_SECONDS = 604800  # 7 days
+
+
+def hook_timeout_for_agent_config(seconds: float | None) -> int:
+    """Return the finite hook timeout to write into agent hook configs; <= 0 disables it."""
+    if seconds is None or seconds <= 0:
+        return EFFECTIVELY_UNLIMITED_HOOK_TIMEOUT_SECONDS
+    return max(1, int(seconds))
+
+
 @dataclass
 class PolicyConfig:
     mode: str = "hybrid"  # hybrid | strict | autonomous
-    approval_timeout_seconds: float = 240.0
+    approval_timeout_seconds: float = 0.0  # <= 0 disables the approval wait timeout (wait indefinitely)
     schedule_approval_timeout_seconds: float | None = 0.0
-    hook_timeout_seconds: int = 300
+    hook_timeout_seconds: int = 0  # <= 0 disables the PreToolUse hook timeout (wait indefinitely)
     allow_read_commands: list[str] = field(
         default_factory=lambda: [
             r"^himalaya\s+(account\s+list|folder\s+list|envelope\s+(list|get)|message\s+read)\b",
@@ -459,9 +472,9 @@ extra_dirs = []                 # 예: ["~/vault"]
 
 [policy]
 mode = "hybrid"                 # hybrid | strict | autonomous
-approval_timeout_seconds = 240.0
+approval_timeout_seconds = 0.0  # 도구 승인 대기 타임아웃(초). 0 이하면 비활성화 (기본 0: 무제한 대기)
 # schedule_approval_timeout_seconds = 0.0   # 예약 작업 승인 대기 타임아웃(초). 0 이하면 비활성화 (기본 0)
-hook_timeout_seconds = 300
+hook_timeout_seconds = 0        # PreToolUse 훅 타임아웃(초). 0 이하면 비활성화 (기본 0: 무제한 대기)
 allow_read_mcp_tools = []       # 예: ["paseo/list_agents", "paseo/get_agent_status"]
 allow_write_dirs = []           # 신뢰 턴에서 승인 없이 파일 쓰기를 허용할 디렉토리 (예: ["~", "~/vault"]; 민감 경로·훅 파일은 항상 차단)
 allow_android_actions = []      # 신뢰 턴에서 승인 없이 실행할 안드로이드 행동 (예: ["dismiss", "ui.tap"])

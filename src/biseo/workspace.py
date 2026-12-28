@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from biseo.config import BiseoConfig
+from biseo.config import BiseoConfig, hook_timeout_for_agent_config
 from biseo.hook_scripts import (
     CLAUDE_PRE_TOOL_HOOK_SCRIPT,
     CODEX_PRE_TOOL_HOOK_SCRIPT,
@@ -206,7 +206,7 @@ def _install_hooks(directory: Path, *, hook_timeout: int, include_post_tool: boo
                         {
                             "type": "command",
                             "command": f'"{sys.executable}" "{pre_script}"',
-                            "timeout": hook_timeout,
+                            "timeout": hook_timeout_for_agent_config(hook_timeout),
                         }
                     ],
                 }
@@ -255,7 +255,7 @@ def _install_claude_hooks(directory: Path, *, settings_path: Path, hook_timeout:
                         {
                             "type": "command",
                             "command": f'"{sys.executable}" "{pre_script}"',
-                            "timeout": hook_timeout,
+                            "timeout": hook_timeout_for_agent_config(hook_timeout),
                         }
                     ],
                 }

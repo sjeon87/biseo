@@ -45,7 +45,7 @@ class BasePipeWorker:
         socket_path: Path,
         home_dir: Path,
         pipe_cfg: AgyPipeConfig,
-        hook_timeout_seconds: int = 300,
+        hook_timeout_seconds: int = 0,
         sandbox: bool | None = None,
         mode: str | None = None,
         extra_dirs: list[str] | None = None,
@@ -169,7 +169,9 @@ class BasePipeWorker:
         env["BISEO_LANE"] = self.lane
         env["BISEO_BACKEND"] = self.backend
         env["BISEO_HOME"] = str(self.home_dir)
-        env["BISEO_HOOK_TIMEOUT"] = str(max(10, self.hook_timeout_seconds - 10))
+        env["BISEO_HOOK_TIMEOUT"] = (
+            str(max(10, self.hook_timeout_seconds - 10)) if self.hook_timeout_seconds > 0 else "0"
+        )
         return env
 
     async def start(self, *, resume_conversation_id: str | None = None) -> None:

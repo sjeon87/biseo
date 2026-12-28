@@ -6,12 +6,14 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
-from biseo.config import PolicyConfig, BiseoConfig
+from biseo.config import EFFECTIVELY_UNLIMITED_HOOK_TIMEOUT_SECONDS, PolicyConfig, BiseoConfig
 from biseo.hook_server import HookServer
 from biseo.policy import PolicyEngine, build_approval_request_reason
 from biseo.security import (
@@ -580,6 +582,141 @@ def test_schedule_approval_timeout_can_be_disabled(tmp_path: Path) -> None:
     assert schedule_resp["decision"] == "auto_approve"
     telegram_resp = asyncio.run(_run_source("telegram"))
     assert telegram_resp["decision"] == "deny"
+
+
+def test_approval_timeouts_disabled_by_default_for_all_sources() -> None:
+    cfg = PolicyConfig()
+    assert cfg.approval_timeout_seconds == 0
+    assert cfg.hook_timeout_seconds == 0
+    for source in ("telegram", "android_chat", "email", "webhook", "schedule", "calendar", ""):
+        assert cfg.approval_timeout_for_source(source) is None
+
+
+def test_approval_wait_without_timeout_waits_for_decision_for_all_sources(tmp_path: Path) -> None:
+    async def _run_source(source: str) -> None:
+        store = BiseoStore(tmp_path / f"biseo-notimeout-{source}.db")
+        policy = PolicyEngine(
+            PolicyConfig(mode="supervised"),
+            workspace_dir=tmp_path,
+            home_dir=tmp_path,
+            store=store,
+        )
+        requested = asyncio.Event()
+
+        async def _on_req(req) -> None:
+            requested.set()
+
+        turn = ActiveTurnContext(
+            lane="main",
+            turn_id=f"t_{source}",
+            source=source,
+            kind=f"{source}.test",
+            trust=TrustLevel.TRUSTED,
+            summary="approval no-timeout test",
+        )
+        hook_server = HookServer(
+            socket_path=tmp_path / f"hook-notimeout-{source}.sock",
+            policy=policy,
+            store=store,
+            get_active_turn=lambda lane: turn,
+            is_kill_switch=lambda: False,
+            on_approval_request=_on_req,
+        )
+        try:
+            task = asyncio.create_task(
+                hook_server.evaluate_and_approve("main", "run_command", {"CommandLine": "agy usage"})
+            )
+            await asyncio.wait_for(requested.wait(), timeout=2.0)
+            await asyncio.sleep(0.2)
+            assert not task.done()
+            pending = list(hook_server.pending_requests)
+            assert len(pending) == 1
+            hook_server.resolve_approval(pending[0].id, approved=True, reason="ok")
+            resp = await asyncio.wait_for(task, timeout=2.0)
+            assert resp["decision"] == "auto_approve"
+        finally:
+            store.close()
+
+    for source in ("telegram", "android_chat", "email", "schedule"):
+        asyncio.run(_run_source(source))
+
+
+def test_disabled_hook_timeout_installs_effectively_unlimited_agent_timeouts(tmp_path: Path) -> None:
+    cfg = BiseoConfig(home_dir=tmp_path / "biseo")
+    main_ws, triage_ws, _ = ensure_workspaces(cfg)
+
+    agy_hooks = json.loads((main_ws / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    assert agy_hooks["biseo-gate"]["PreToolUse"][0]["hooks"][0]["timeout"] == EFFECTIVELY_UNLIMITED_HOOK_TIMEOUT_SECONDS
+    claude_settings_path = cfg.claude_settings_path("main")
+    claude_hooks = json.loads(claude_settings_path.read_text(encoding="utf-8"))
+    assert claude_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] == EFFECTIVELY_UNLIMITED_HOOK_TIMEOUT_SECONDS
+
+    # Triage stays strictly tool-free with its short hook timeout.
+    triage_hooks = json.loads((triage_ws / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    assert triage_hooks["biseo-gate"]["PreToolUse"][0]["hooks"][0]["timeout"] == 15
+
+    # Explicit positive values are preserved.
+    cfg.policy.hook_timeout_seconds = 45
+    ensure_workspaces(cfg)
+    agy_hooks = json.loads((main_ws / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    assert agy_hooks["biseo-gate"]["PreToolUse"][0]["hooks"][0]["timeout"] == 45
+    claude_hooks = json.loads(claude_settings_path.read_text(encoding="utf-8"))
+    assert claude_hooks["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] == 45
+
+
+def test_pre_tool_hook_timeout_zero_waits_indefinitely(tmp_path: Path) -> None:
+    cfg = BiseoConfig(home_dir=tmp_path / "biseo")
+    main_ws, _, _ = ensure_workspaces(cfg)
+    pre_script = main_ws / ".agents" / "hooks" / "pre_tool.py"
+    short_dir = Path(tempfile.mkdtemp(prefix="biseo-hook-", dir="/tmp"))
+    sock_path = short_dir / "hook.sock"
+
+    async def _run(timeout_env: str) -> dict[str, str]:
+        if sock_path.exists():
+            sock_path.unlink()
+
+        async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                await reader.read(65536)
+                await asyncio.sleep(0.3)
+                writer.write(b'{"decision": "allow"}\n')
+                await writer.drain()
+            except Exception:
+                pass
+            finally:
+                try:
+                    writer.close()
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+        server = await asyncio.start_unix_server(_handle, path=str(sock_path))
+        try:
+            env = dict(os.environ)
+            env["BISEO_SOCKET"] = str(sock_path)
+            env["BISEO_LANE"] = "main"
+            env["BISEO_HOOK_TIMEOUT"] = timeout_env
+            payload = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}})
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(pre_script),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                env=env,
+            )
+            stdout, _ = await proc.communicate(payload.encode())
+            return json.loads(stdout.decode())
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    try:
+        assert asyncio.run(_run("0"))["decision"] == "allow"
+        denied = asyncio.run(_run("0.1"))
+        assert denied["decision"] == "deny"
+        assert "IPC failure" in denied["reason"]
+    finally:
+        shutil.rmtree(short_dir, ignore_errors=True)
 
 
 def test_policy_allow_write_dirs_and_hook_protection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
