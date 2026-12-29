@@ -242,13 +242,15 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
         assert and_spec.pattern == "ui.tap"
         assert and_spec.trust_scope == "trusted"
 
-        # Android --out outside workspace must NOT produce a blanket allowlist rule
+        # Android --out outside workspace must NOT produce a blanket allowlist rule (exact-call fallback only)
         bad_out_spec = engine.derive_allowlist_rule(
             tool_name="run_command",
             tool_args={"CommandLine": f"biseo android call screen.capture --out {tmp_path / 'leak.jpg'}"},
             trust=TrustLevel.TRUSTED,
         )
-        assert bad_out_spec is None
+        assert bad_out_spec is not None
+        assert bad_out_spec.rule_type == "exact_call"
+        assert bad_out_spec.trust_scope == "trusted"
 
         sh_spec = engine.derive_allowlist_rule(
             tool_name="run_command",
@@ -283,7 +285,8 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
         assert codex_and_spec.rule_type == "android_action"
         assert codex_and_spec.pattern == "ui.tap"
 
-        # Unsafe / compound / interpreter inline commands MUST NOT get always-allow rules
+        # Unsafe / compound / interpreter inline commands never get broad scoped rules;
+        # they fall back to exact-call-only rules so "always allow" is still offered.
         for dangerous_cmd in (
             "rm -rf /tmp/foo",
             "sudo reboot",
@@ -295,14 +298,14 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
             "git commit -m 'hi'; rm -rf /tmp/x",
             "git commit -m \"$(whoami)\"",
         ):
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": dangerous_cmd},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
-            ), f"Expected no allowlist rule for: {dangerous_cmd}"
+            dangerous_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": dangerous_cmd},
+                trust=TrustLevel.TRUSTED,
+            )
+            assert dangerous_spec is not None, f"Expected exact-call fallback rule for: {dangerous_cmd}"
+            assert dangerous_spec.rule_type == "exact_call"
+            assert dangerous_spec.trust_scope == "trusted"
 
         mcp_spec = engine.derive_allowlist_rule(
             tool_name="call_mcp_tool",
@@ -323,15 +326,14 @@ def test_dynamic_allowlist_smart_rules_context_scope_and_safety_guards(tmp_path:
         assert file_spec.rule_type == "file_dir"
         assert file_spec.pattern == str(proj.resolve())
 
-        # Refuses overly broad home directory file_dir rule
-        assert (
-            engine.derive_allowlist_rule(
-                tool_name="write_file",
-                tool_args={"Path": str(Path.home() / "top_level.txt")},
-                trust=TrustLevel.TRUSTED,
-            )
-            is None
+        # Refuses overly broad home directory file_dir rule (exact-call fallback only)
+        home_file_spec = engine.derive_allowlist_rule(
+            tool_name="write_file",
+            tool_args={"Path": str(Path.home() / "top_level.txt")},
+            trust=TrustLevel.TRUSTED,
         )
+        assert home_file_spec is not None
+        assert home_file_spec.rule_type == "exact_call"
 
         # 2. Save trusted android_action rule -> matches trusted, still asks on untrusted
         rule = store.add_allowlist_rule(
@@ -1284,14 +1286,12 @@ def test_policy_quoted_multiline_allowlist_and_sensitive_path_guards(tmp_path: P
                 ).action
                 == "ask"
             ), f"Injected multiline command must not auto-approve: {injected!r}"
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": injected},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
+            injected_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": injected},
+                trust=TrustLevel.TRUSTED,
             )
+            assert injected_spec is not None and injected_spec.rule_type == "exact_call"
 
         # 2. Newlines inside prefix tokens (binary / script name / subcommand / android action / --out) are refused
         for bad_prefix_cmd in (
@@ -1300,14 +1300,14 @@ def test_policy_quoted_multiline_allowlist_and_sensitive_path_guards(tmp_path: P
             "biseo android call 'ui.tap\n' --params '{}'",
             f"biseo android call screen.capture --out '{ws / 'a\nb.jpg'}'",
         ):
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": bad_prefix_cmd},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
-            ), f"Expected None for newline in rule prefix: {bad_prefix_cmd!r}"
+            bad_prefix_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": bad_prefix_cmd},
+                trust=TrustLevel.TRUSTED,
+            )
+            assert bad_prefix_spec is not None, f"Expected exact-call fallback for newline prefix: {bad_prefix_cmd!r}"
+            assert bad_prefix_spec.rule_type == "exact_call"
+            assert "\n" not in bad_prefix_spec.pattern
 
         # Subcommand with trailing newline does not match _SUBCMD_TOKEN_RE (does not include newline in pattern)
         git_nl_spec = engine.derive_allowlist_rule(
@@ -1629,11 +1629,12 @@ def test_policy_quoted_heredoc_allowlist_and_guards(tmp_path: Path) -> None:
         )
         assert d3.action == "ask"
         assert "리다이렉션" in d3.reason
-        assert engine.derive_allowlist_rule(
+        outside_spec = engine.derive_allowlist_rule(
             tool_name="run_command",
             tool_args={"CommandLine": outside_cmd},
             trust=TrustLevel.TRUSTED,
-        ) is None
+        )
+        assert outside_spec is not None and outside_spec.rule_type == "exact_call"
 
         # Heredoc writing to a sensitive path is denied
         sensitive_cmd = f"cat > {home / '.ssh' / 'config'} <<'EOF'\nHost *\nEOF\n"
@@ -1646,13 +1647,14 @@ def test_policy_quoted_heredoc_allowlist_and_guards(tmp_path: Path) -> None:
         )
         assert d4.action == "deny"
 
-        # Interpreters reading stdin from a heredoc can't derive an allowlist rule
+        # Interpreters reading stdin from a heredoc only get an exact-call fallback (never a shell_prefix)
         bash_cmd = "bash <<'EOF'\necho hi\nEOF\n"
-        assert engine.derive_allowlist_rule(
+        bash_heredoc_spec = engine.derive_allowlist_rule(
             tool_name="run_command",
             tool_args={"CommandLine": bash_cmd},
             trust=TrustLevel.TRUSTED,
-        ) is None
+        )
+        assert bash_heredoc_spec is not None and bash_heredoc_spec.rule_type == "exact_call"
         d5 = engine.evaluate(
             lane="main",
             tool_name="run_command",
@@ -1662,13 +1664,14 @@ def test_policy_quoted_heredoc_allowlist_and_guards(tmp_path: Path) -> None:
         )
         assert d5.action == "ask"
 
-        # Unquoted heredoc remains rejected and can't derive rules
+        # Unquoted heredoc remains rejected and only gets an exact-call fallback
         unquoted_cmd = f"cat > {state_file} <<EOF\n{{\"quota\": 71}}\nEOF\n"
-        assert engine.derive_allowlist_rule(
+        unquoted_spec = engine.derive_allowlist_rule(
             tool_name="run_command",
             tool_args={"CommandLine": unquoted_cmd},
             trust=TrustLevel.TRUSTED,
-        ) is None
+        )
+        assert unquoted_spec is not None and unquoted_spec.rule_type == "exact_call"
     finally:
         store.close()
 
@@ -1898,14 +1901,14 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
             ).action
             == "ask"
         )
-        assert (
-            engine.derive_allowlist_rule(
-                tool_name="run_command",
-                tool_args={"CommandLine": f"python3 {extract_py} /tmp/a.json > {vault / 'u.txt'} && wc -l /tmp/a.json"},
-                trust=TrustLevel.UNTRUSTED,
-            )
-            is None
+        vault_redir_spec = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": f"python3 {extract_py} /tmp/a.json > {vault / 'u.txt'} && wc -l /tmp/a.json"},
+            trust=TrustLevel.UNTRUSTED,
         )
+        assert vault_redir_spec is not None
+        assert vault_redir_spec.rule_type == "exact_call"
+        assert vault_redir_spec.trust_scope == "any"
 
         # --- 3. Individually allowlisted segments + read-only chains auto-approve without shell_compound ---
         assert (
@@ -2011,14 +2014,12 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
             ).action
             == "deny"
         )
-        assert (
-            engine.derive_allowlist_rule(
-                tool_name="run_command",
-                tool_args={"CommandLine": f"echo pwn > {hook_target} && wc -l {hook_target}"},
-                trust=TrustLevel.TRUSTED,
-            )
-            is None
+        hook_redir_spec = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args={"CommandLine": f"echo pwn > {hook_target} && wc -l {hook_target}"},
+            trust=TrustLevel.TRUSTED,
         )
+        assert hook_redir_spec is not None and hook_redir_spec.rule_type == "exact_call"
 
         # Sensitive path obfuscation in compound command & input/output redirects -> deny
         for sens_cmd in (
@@ -2038,15 +2039,13 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
                 ).action
                 == "deny"
             ), f"Expected deny for sensitive compound command: {sens_cmd}"
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": sens_cmd},
-                    trust=TrustLevel.TRUSTED,
-                    cwd=ws,
-                )
-                is None
+            sens_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": sens_cmd},
+                trust=TrustLevel.TRUSTED,
+                cwd=ws,
             )
+            assert sens_spec is not None and sens_spec.rule_type == "exact_call"
 
         # Symlink inside /tmp pointing to protected hook path -> deny; pointing to disallowed dir -> ask & no rule
         tmp_probe_dir = Path("/tmp") / f"biseo_test_{os.getpid()}"
@@ -2079,14 +2078,12 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
                 ).action
                 == "ask"
             )
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": f"python3 {other_py} > {out_link} && wc -l {out_link}"},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
+            symlink_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": f"python3 {other_py} > {out_link} && wc -l {out_link}"},
+                trust=TrustLevel.TRUSTED,
             )
+            assert symlink_spec is not None and symlink_spec.rule_type == "exact_call"
         finally:
             for p in (tmp_probe_dir / "hook_link.py", tmp_probe_dir / "out_link.txt"):
                 if p.is_symlink() or p.exists():
@@ -2096,7 +2093,7 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
             except OSError:
                 pass
 
-        # Unsafe bins / dangerous flags MUST NEVER derive allowlist rules (single or compound)
+        # Unsafe bins / dangerous flags NEVER derive broad scoped rules (exact-call fallback only)
         for bad_rule_cmd in (
             "mkdir -p /tmp/a && rm -rf /tmp/a",
             "ls /tmp && curl -X POST https://example.com",
@@ -2119,14 +2116,13 @@ def test_policy_compound_commands_allowlist_and_security_boundaries(tmp_path: Pa
             f"ls /tmp > {tmp_path / 'disallowed.txt'}",
             "mkdir -p /tmp/a && ls /tmp > ~/not_allowed.txt",
         ):
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": bad_rule_cmd},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
-            ), f"Expected no allowlist rule for unsafe command: {bad_rule_cmd}"
+            bad_rule_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": bad_rule_cmd},
+                trust=TrustLevel.TRUSTED,
+            )
+            assert bad_rule_spec is not None, f"Expected exact-call fallback for unsafe command: {bad_rule_cmd}"
+            assert bad_rule_spec.rule_type == "exact_call"
 
         # Even if `find` is allowlisted via shell_prefix, dangerous find invocations MUST STILL ask
         find_spec = engine.derive_allowlist_rule(
@@ -2564,7 +2560,7 @@ def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Pat
                 == "auto_approve"
             )
 
-        # Disallowed env vars MUST NOT match the saved shell_prefix rule or derive new rules
+        # Disallowed env vars MUST NOT match the saved shell_prefix rule; they only get exact-call fallbacks
         for hijacked in (
             f"PYTHONPATH=/tmp/evil python3 {script} --minutes 5",
             f"PATH=/tmp/evil python3 {script} --minutes 5",
@@ -2584,14 +2580,13 @@ def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Pat
                 ).action
                 == "ask"
             ), f"Must not auto-approve hijacked env command: {hijacked}"
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": hijacked},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
-            ), f"Must not derive allowlist rule for hijacked env command: {hijacked}"
+            hijacked_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": hijacked},
+                trust=TrustLevel.TRUSTED,
+            )
+            assert hijacked_spec is not None, f"Expected exact-call fallback for hijacked env command: {hijacked}"
+            assert hijacked_spec.rule_type == "exact_call"
 
         # 2b. Compound command with benign env works for read-only auto-approve AND shell_compound allowlist
         assert (
@@ -2644,7 +2639,7 @@ def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Pat
             == "ask"
         )
 
-        # 3. Dangerous commands with benign TZ= prefix STILL ask and NEVER derive allowlist rules
+        # 3. Dangerous commands with benign TZ= prefix STILL ask and only derive exact-call rules
         for bad_with_tz in (
             "TZ=Asia/Seoul rm -rf /tmp/foo",
             "TZ=Asia/Seoul bash -c 'echo hi'",
@@ -2664,14 +2659,12 @@ def test_policy_safe_leading_env_auto_approve_allowlist_and_guards(tmp_path: Pat
                 ).action
                 == "ask"
             )
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": bad_with_tz},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
+            bad_tz_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": bad_with_tz},
+                trust=TrustLevel.TRUSTED,
             )
+            assert bad_tz_spec is not None and bad_tz_spec.rule_type == "exact_call"
 
         # 4. Sensitive path obfuscation with env prefixes is still denied
         for sens_env_cmd in (
@@ -2763,7 +2756,7 @@ def test_policy_ssl_cert_file_and_interactive_wrapper_allowlist_guards(tmp_path:
             str(script),
         ]
 
-        # Unsafe SSL_CERT_FILE values must not parse or match the saved rule
+        # Unsafe SSL_CERT_FILE values must not parse or match the saved rule (exact-call fallback only)
         for bad_ssl in (
             f"SSL_CERT_FILE=relative.pem python3 {script} --x 1",
             f"SSL_CERT_FILE=/etc/ssl/../cert.pem python3 {script} --x 1",
@@ -2780,14 +2773,12 @@ def test_policy_ssl_cert_file_and_interactive_wrapper_allowlist_guards(tmp_path:
                 ).action
                 == "ask"
             ), f"Must not auto-approve unsafe SSL_CERT_FILE command: {bad_ssl}"
-            assert (
-                engine.derive_allowlist_rule(
-                    tool_name="run_command",
-                    tool_args={"CommandLine": bad_ssl},
-                    trust=TrustLevel.TRUSTED,
-                )
-                is None
+            bad_ssl_spec = engine.derive_allowlist_rule(
+                tool_name="run_command",
+                tool_args={"CommandLine": bad_ssl},
+                trust=TrustLevel.TRUSTED,
             )
+            assert bad_ssl_spec is not None and bad_ssl_spec.rule_type == "exact_call"
 
         # `zsh -ic 'agy usage'` unwraps to the saved `agy usage` shell_prefix rule
         store.add_allowlist_rule(
@@ -2909,7 +2900,7 @@ def test_hook_server_safe_env_prefix_roundtrip(tmp_path: Path) -> None:
             assert resp2["decision"] == "auto_approve"
             assert len(seen_reqs) == 1
 
-            # 3. Dangerous env prefix on the same script still prompts and refuses always-allow
+            # 3. Dangerous env prefix on the same script still prompts, now with exact-call-only always-allow
             resp3 = await hook_server.evaluate_and_approve(
                 "main",
                 "run_command",
@@ -2917,8 +2908,319 @@ def test_hook_server_safe_env_prefix_roundtrip(tmp_path: Path) -> None:
             )
             assert resp3["decision"] == "auto_approve"
             assert len(seen_reqs) == 2
-            assert seen_reqs[1].can_always_allow is False
-            assert seen_reqs[1].saved_rule_id == ""
+            assert seen_reqs[1].can_always_allow is True
+            assert seen_reqs[1].allow_rule_type == "exact_call"
+            assert seen_reqs[1].saved_rule_id != ""
+
+            # The exact same call now auto-approves without prompting
+            resp4 = await hook_server.evaluate_and_approve(
+                "main",
+                "run_command",
+                {"CommandLine": "PATH=/tmp/evil python3 /opt/scripts/calc_due.py +20m"},
+            )
+            assert resp4["decision"] == "auto_approve"
+            assert len(seen_reqs) == 2
+
+            # A different argument does not match the exact-call rule and prompts again
+            resp5 = await hook_server.evaluate_and_approve(
+                "main",
+                "run_command",
+                {"CommandLine": "PATH=/tmp/evil python3 /opt/scripts/calc_due.py +30m"},
+            )
+            assert resp5["decision"] == "auto_approve"
+            assert len(seen_reqs) == 3
+            assert seen_reqs[2].allow_rule_type == "exact_call"
+        finally:
+            store.close()
+
+    asyncio.run(_run())
+
+
+def test_exact_call_fallback_always_allow_rule_matches_only_identical_call(tmp_path: Path) -> None:
+    """Unsafe/unscopable tool calls still offer 'always allow' via an exact-call rule that only matches the same call."""
+    home = tmp_path / "biseo"
+    ws = home / "workspace"
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+    (ws / "memory").mkdir(parents=True)
+    store = BiseoStore(home / "biseo.db")
+    try:
+        engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
+        cmd_args = {"CommandLine": "python3 -c 'import os; print(os.getcwd())'", "toolSummary": "진단"}
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args=cmd_args,
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+
+        spec = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args=cmd_args,
+            trust=TrustLevel.TRUSTED,
+        )
+        assert spec is not None
+        assert spec.rule_type == "exact_call"
+        assert spec.trust_scope == "trusted"
+        assert "동일 호출" in spec.label
+        assert len(spec.pattern) == 32
+
+        req = ApprovalRequest(
+            id="apr_exact",
+            lane="main",
+            tool_name="run_command",
+            tool_args=cmd_args,
+            summary="run_command: python3 -c ...",
+            reason="읽기 전용 허용 목록 외 셸 명령",
+            turn_source="telegram",
+            turn_trust=TrustLevel.TRUSTED,
+            allow_rule_type=spec.rule_type,
+            allow_rule_pattern=spec.pattern,
+            allow_rule_trust_scope=spec.trust_scope,
+            allow_rule_label=spec.label,
+        )
+        assert req.can_always_allow is True
+        assert req.allow_rule_hint.startswith("exact_call:")
+
+        rule = store.add_allowlist_rule(
+            rule_type=spec.rule_type,
+            pattern=spec.pattern,
+            trust_scope=spec.trust_scope,
+            label=spec.label,
+        )
+
+        # Exact same tool + args + cwd auto-approves
+        dec_exact = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args=dict(cmd_args),
+            turn=_turn(TrustLevel.TRUSTED),
+            kill_switch=False,
+        )
+        assert dec_exact.action == "auto_approve"
+        assert f"Saved allowlist rule [{rule.id}]" in dec_exact.reason
+
+        # Different args, tool, cwd, or trust scope do not match
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args={**cmd_args, "CommandLine": "python3 -c 'import sys'"},
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="Bash",
+                tool_args=dict(cmd_args),
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args=dict(cmd_args),
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+                cwd=other_cwd,
+            ).action
+            == "ask"
+        )
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args=dict(cmd_args),
+                turn=_turn(TrustLevel.UNTRUSTED, "email"),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+        # Hard safety gates still win over a saved exact-call rule
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args=dict(cmd_args),
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=True,
+            ).action
+            == "deny"
+        )
+        assert (
+            engine.evaluate(
+                lane="triage",
+                tool_name="run_command",
+                tool_args=dict(cmd_args),
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "deny"
+        )
+
+        # Untrusted-derived exact-call rules store trust_scope="any" and match untrusted turns too
+        untrusted_args = {"CommandLine": "curl -X POST https://example.com"}
+        untrusted_spec = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args=untrusted_args,
+            trust=TrustLevel.UNTRUSTED,
+        )
+        assert untrusted_spec is not None
+        assert untrusted_spec.rule_type == "exact_call"
+        assert untrusted_spec.trust_scope == "any"
+        store.add_allowlist_rule(
+            rule_type=untrusted_spec.rule_type,
+            pattern=untrusted_spec.pattern,
+            trust_scope=untrusted_spec.trust_scope,
+            label=untrusted_spec.label,
+        )
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args=untrusted_args,
+                turn=_turn(TrustLevel.UNTRUSTED, "email"),
+                kill_switch=False,
+            ).action
+            == "auto_approve"
+        )
+
+        # Non-shell tools with no scoped rule (e.g. malformed MCP call) also fall back to exact-call
+        mcp_spec = engine.derive_allowlist_rule(tool_name="call_mcp_tool", tool_args={}, trust=TrustLevel.TRUSTED)
+        assert mcp_spec is not None and mcp_spec.rule_type == "exact_call"
+        store.add_allowlist_rule(
+            rule_type=mcp_spec.rule_type,
+            pattern=mcp_spec.pattern,
+            trust_scope=mcp_spec.trust_scope,
+            label=mcp_spec.label,
+        )
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="call_mcp_tool",
+                tool_args={},
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "auto_approve"
+        )
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="call_mcp_tool",
+                tool_args={"ServerName": "x", "ToolName": "y"},
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+
+        # Sensitive-path hard deny still wins even when an exact-call rule exists for that invocation
+        sens_args = {"CommandLine": f"cat {home / '.env'}"}
+        sens_spec = engine.derive_allowlist_rule(
+            tool_name="run_command",
+            tool_args=sens_args,
+            trust=TrustLevel.TRUSTED,
+        )
+        assert sens_spec is not None and sens_spec.rule_type == "exact_call"
+        store.add_allowlist_rule(
+            rule_type=sens_spec.rule_type,
+            pattern=sens_spec.pattern,
+            trust_scope=sens_spec.trust_scope,
+            label=sens_spec.label,
+        )
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args=sens_args,
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "deny"
+        )
+
+        # Deleting the exact-call rule immediately restores the ask
+        assert store.delete_allowlist_rule(rule.id) is not None
+        assert (
+            engine.evaluate(
+                lane="main",
+                tool_name="run_command",
+                tool_args=dict(cmd_args),
+                turn=_turn(TrustLevel.TRUSTED),
+                kill_switch=False,
+            ).action
+            == "ask"
+        )
+    finally:
+        store.close()
+
+
+def test_hook_server_exact_call_fallback_always_allow_roundtrip(tmp_path: Path) -> None:
+    """HookServer offers 'always allow' for unsafe calls too; saving persists an exact-call rule."""
+
+    async def _run() -> None:
+        home = tmp_path / "biseo"
+        ws = home / "workspace"
+        (ws / "memory").mkdir(parents=True)
+        store = BiseoStore(home / "biseo.db")
+        policy = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws, store=store)
+
+        seen_reqs: list[ApprovalRequest] = []
+
+        async def _on_req(req: ApprovalRequest) -> None:
+            seen_reqs.append(req)
+            hook_server.resolve_approval(req.id, approved=True, always=True, actor="telegram:1")
+
+        hook_server = HookServer(
+            socket_path=home / "run" / "hook.sock",
+            policy=policy,
+            store=store,
+            get_active_turn=lambda lane: _turn(TrustLevel.TRUSTED),
+            is_kill_switch=lambda: False,
+            on_approval_request=_on_req,
+        )
+
+        try:
+            args = {"CommandLine": "python3 -c 'import os'", "toolSummary": "진단 출력"}
+            resp1 = await hook_server.evaluate_and_approve("main", "run_command", dict(args))
+            assert resp1["decision"] == "auto_approve"
+            assert len(seen_reqs) == 1
+            req1 = seen_reqs[0]
+            assert req1.can_always_allow is True
+            assert req1.allow_rule_type == "exact_call"
+            assert "동일 호출" in req1.allow_rule_label
+            assert req1.allow_rule_hint.startswith("exact_call:")
+            assert req1.saved_rule_id != ""
+            assert "항상 허용" in resp1["reason"]
+
+            # Identical call auto-approves with no new prompt
+            resp2 = await hook_server.evaluate_and_approve("main", "run_command", dict(args))
+            assert resp2["decision"] == "auto_approve"
+            assert "Saved allowlist rule" in resp2["reason"]
+            assert len(seen_reqs) == 1
+
+            # Modified args prompt again, still with an always-allow option
+            resp3 = await hook_server.evaluate_and_approve(
+                "main",
+                "run_command",
+                {"CommandLine": "python3 -c 'import sys'", "toolSummary": "진단 출력"},
+            )
+            assert resp3["decision"] == "auto_approve"
+            assert len(seen_reqs) == 2
+            assert seen_reqs[1].can_always_allow is True
+            assert seen_reqs[1].allow_rule_type == "exact_call"
+            assert seen_reqs[1].allow_rule_pattern != req1.allow_rule_pattern
         finally:
             store.close()
 

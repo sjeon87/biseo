@@ -1224,6 +1224,47 @@ def test_android_daemon_prefs_sync_broadcast_and_silent_chat_replay(tmp_path: Pa
     asyncio.run(_run())
 
 
+def test_android_approval_frame_exposes_exact_call_always_allow(tmp_path: Path) -> None:
+    """Android approval_request frame always advertises the always-allow option, including exact-call fallbacks."""
+    from biseo.types import ApprovalRequest
+
+    home = tmp_path / "biseo"
+    ws = home / "workspace"
+    (ws / "memory").mkdir(parents=True)
+    policy = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws)
+    spec = policy.derive_allowlist_rule(
+        tool_name="run_command",
+        tool_args={"CommandLine": "python3 -c 'import os'"},
+        trust=TrustLevel.TRUSTED,
+    )
+    assert spec is not None and spec.rule_type == "exact_call"
+    req = ApprovalRequest(
+        id="apr_android_exact",
+        lane="main",
+        tool_name="run_command",
+        tool_args={"CommandLine": "python3 -c 'import os'"},
+        summary="run_command: python3 -c 'import os'",
+        reason="읽기 전용 허용 목록 외 셸 명령",
+        turn_source="android_chat",
+        turn_trust=TrustLevel.TRUSTED,
+        allow_rule_type=spec.rule_type,
+        allow_rule_pattern=spec.pattern,
+        allow_rule_trust_scope=spec.trust_scope,
+        allow_rule_label=spec.label,
+    )
+    store = BiseoStore(home / "biseo.db")
+    try:
+        frame = AndroidSensor(AndroidSensorConfig(), store)._approval_to_frame(req)
+        assert frame["type"] == "approval_request"
+        assert frame["can_always_allow"] is True
+        assert frame["allow_rule_label"] == spec.label
+        assert "동일 호출" in frame["allow_rule_label"]
+        assert frame["allow_rule_hint"].startswith("exact_call:")
+        assert frame["allow_rule_scope"] == "trusted"
+    finally:
+        store.close()
+
+
 def test_android_notification_quick_action_event_policy_and_cli_roundtrip(tmp_path: Path, monkeypatch) -> None:
     from biseo.cli import main as cli_main
     from biseo.config import PolicyConfig

@@ -122,7 +122,7 @@ class ActiveTurnContext:
 @dataclass(slots=True)
 class AllowlistRule:
     id: str
-    rule_type: str  # android_action | mcp_tool | shell_prefix | shell_compound | file_dir | tool
+    rule_type: str  # android_action | mcp_tool | shell_prefix | shell_compound | file_dir | tool | exact_call
     pattern: str
     trust_scope: str  # trusted | any
     label: str
@@ -158,5 +158,7 @@ class ApprovalRequest:
         """Compact preview of the rule that 'always allow' would save (type + pattern)."""
         if not self.can_always_allow:
             return ""
+        if self.allow_rule_type == "exact_call":
+            return "exact_call: 동일한 도구 호출 입력에만 자동 적용"
         pattern = self.allow_rule_pattern.replace("\r", " ").replace("\n", " ")
         return f"{self.allow_rule_type}: {pattern}"

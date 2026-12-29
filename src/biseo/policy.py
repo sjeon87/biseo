@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -152,7 +153,7 @@ class PolicyDecision:
 
 @dataclass(slots=True)
 class AllowlistRuleSpec:
-    rule_type: str  # android_action | mcp_tool | shell_prefix | shell_compound | file_dir | tool
+    rule_type: str  # android_action | mcp_tool | shell_prefix | shell_compound | file_dir | tool | exact_call
     pattern: str
     trust_scope: str  # trusted | any
     label: str
@@ -822,6 +823,17 @@ def _rule_scope_matches(rule_scope: str, trust: TrustLevel) -> bool:
     return trust == TrustLevel.TRUSTED
 
 
+def _tool_call_fingerprint(tool_name: str, tool_args: dict[str, Any], cwd: Path) -> str:
+    """Stable hash identifying one exact tool invocation (tool name + args + resolved cwd)."""
+    payload = {
+        "tool": tool_name,
+        "args": tool_args,
+        "cwd": str(cwd.resolve(strict=False)),
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:32]
+
+
 def _normalize_android_action_name(name: str) -> str:
     low = name.strip().lower()
     return _ANDROID_SUBCMD_TO_CANON.get(low, low)
@@ -908,6 +920,41 @@ class PolicyEngine:
         return self.store.list_allowlist_rules()
 
     def derive_allowlist_rule(
+        self,
+        *,
+        tool_name: str,
+        tool_args: dict[str, Any],
+        trust: TrustLevel,
+        cwd: Path | None = None,
+    ) -> AllowlistRuleSpec | None:
+        """Derive an 'approve & don't ask again' rule for any tool call.
+
+        Prefers a scoped safe rule (shell prefix/compound, file dir, MCP tool, Android
+        action, or tool name). When no safe scoped rule can be derived, falls back to an
+        ``exact_call`` rule keyed on tool name + args + cwd so every approval request can
+        offer "always allow" without widening access to any other call.
+        """
+        spec = self._derive_scoped_allowlist_rule(
+            tool_name=tool_name,
+            tool_args=tool_args,
+            trust=trust,
+            cwd=cwd,
+        )
+        if spec is not None:
+            return spec
+        if not tool_name.strip():
+            return None
+        effective_cwd = (cwd or self.workspace_dir).resolve(strict=False)
+        summary = _clean_reason_text(summarize_tool_call(tool_name, tool_args), 100)
+        label = f"동일 호출 ({summary})" if summary else f"동일 호출 ({tool_name.strip()})"
+        return AllowlistRuleSpec(
+            rule_type="exact_call",
+            pattern=_tool_call_fingerprint(tool_name, tool_args, effective_cwd),
+            trust_scope="any" if trust == TrustLevel.UNTRUSTED else "trusted",
+            label=label,
+        )
+
+    def _derive_scoped_allowlist_rule(
         self,
         *,
         tool_name: str,
@@ -1363,13 +1410,9 @@ class PolicyEngine:
         if kill_switch:
             return PolicyDecision("deny", "Kill switch (/stop) is active; side-effect tools are blocked.", summary)
 
-        trust = turn.trust if turn is not None else TrustLevel.UNTRUSTED
-        mode = self.cfg.mode.lower()
-
-        # 5. File write/edit tools.
+        # 4a. Protected biseo hook paths are always denied (even for trusted/exact-rule calls).
         if tool_name in FILE_WRITE_TOOLS:
-            paths = extract_paths(tool_args)
-            for raw_path in paths:
+            for raw_path in extract_paths(tool_args):
                 for protected in self._protected_hook_paths:
                     if is_within_dir(raw_path, protected, cwd=effective_cwd):
                         return PolicyDecision(
@@ -1378,6 +1421,25 @@ class PolicyEngine:
                             summary,
                         )
 
+        trust = turn.trust if turn is not None else TrustLevel.UNTRUSTED
+        mode = self.cfg.mode.lower()
+
+        # 4b. Exact-call allowlist rules: fallback "always allow" for calls without a safe scoped rule.
+        matched_exact = self._match_dynamic_simple(
+            "exact_call",
+            _tool_call_fingerprint(tool_name, tool_args, effective_cwd),
+            trust=trust,
+        )
+        if matched_exact is not None:
+            return PolicyDecision(
+                "auto_approve",
+                f"Saved allowlist rule [{matched_exact.id}]: {matched_exact.label}",
+                summary,
+            )
+
+        # 5. File write/edit tools.
+        if tool_name in FILE_WRITE_TOOLS:
+            paths = extract_paths(tool_args)
             in_memory = bool(paths) and all(is_within_dir(p, self.memory_dir, cwd=effective_cwd) for p in paths)
             in_workspace = bool(paths) and all(is_within_dir(p, self.workspace_dir, cwd=effective_cwd) for p in paths)
 

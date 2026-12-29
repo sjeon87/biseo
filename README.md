@@ -62,6 +62,8 @@ Your signed-in **Google Antigravity CLI (`agy`)** directly owns all tools, skill
 | Trusted turns (Telegram / schedule / calendar) writing `workspace/memory/` or configured `allow_write_dirs`, or running `biseo schedule` | **Auto-approved** |
 | Untrusted turns (email / webhook) invoking any write/shell/MCP/schedule tool, or general shell/external mutations | **Telegram inline button approval** (waits for approval or rejection; no timeout) |
 
+Every inline approval request includes an **Always allow** option. Calls that can be safely scoped (shell prefix, compound command, file directory, MCP tool, Android action) save that scoped rule; calls where no safe scoped rule exists (inline interpreters, dangerous flags, unparseable commands, etc.) save an `exact_call` rule that matches only the identical tool input and working directory.
+
 ## Quick Start
 
 ```bash

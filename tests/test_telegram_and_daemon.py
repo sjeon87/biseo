@@ -146,6 +146,29 @@ def test_telegram_always_allow_card_callback_and_cli_allowlist(tmp_path: Path, m
             assert "항상 허용 시: 셸 명령 (git commit)" in payload1["text"]
             assert "저장 패턴: shell_prefix: git commit" in payload1["text"]
 
+            # Exact-call fallback card (used for unsafe calls) shows the same Always-Allow row
+            req_exact = ApprovalRequest(
+                id="apr_tg_exact",
+                lane="main",
+                tool_name="run_command",
+                tool_args={"CommandLine": "python3 -c 'import os'"},
+                summary="run_command: python3 -c 'import os'",
+                reason="읽기 전용 허용 목록 외 셸 명령",
+                turn_source="telegram",
+                turn_trust=TrustLevel.TRUSTED,
+                allow_rule_type="exact_call",
+                allow_rule_pattern="0" * 32,
+                allow_rule_trust_scope="trusted",
+                allow_rule_label="동일 호출 (run_command: python3 -c 'import os')",
+            )
+            await daemon.telegram.send_approval_card(req_exact)
+            _, payload_exact = sent_payloads[-1]
+            kb_exact = payload_exact["reply_markup"]["inline_keyboard"]
+            assert len(kb_exact) == 2
+            assert kb_exact[1][0]["callback_data"] == "apr:apr_tg_exact:always"
+            assert "• 항상 허용 시: 동일 호출 (run_command: python3 -c 'import os')" in payload_exact["text"]
+            assert "저장 패턴: exact_call:" in payload_exact["text"]
+
             # Card WITHOUT can_always_allow or request_reason has only Approve / Reject row and omits request_reason bullet
             req_unsafe = ApprovalRequest(
                 id="apr_tg2",
