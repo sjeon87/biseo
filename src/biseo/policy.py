@@ -1367,6 +1367,7 @@ class PolicyEngine:
         tool_args: dict[str, Any],
         turn: ActiveTurnContext | None,
         kill_switch: bool,
+        yolo_mode: bool = False,
         cwd: Path | None = None,
     ) -> PolicyDecision:
         summary = summarize_tool_call(tool_name, tool_args)
@@ -1420,6 +1421,11 @@ class PolicyEngine:
                             f"Protected biseo hook path blocked: {protected}",
                             summary,
                         )
+
+        # 4c. Runtime YOLO mode: auto-approve every remaining tool call without asking.
+        # Hard denials above (triage lane, sensitive paths, kill switch, protected hook paths) still apply.
+        if yolo_mode:
+            return PolicyDecision("auto_approve", "YOLO mode enabled (all tool calls auto-approved)", summary)
 
         trust = turn.trust if turn is not None else TrustLevel.UNTRUSTED
         mode = self.cfg.mode.lower()

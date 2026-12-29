@@ -194,6 +194,32 @@ class ProtocolCodecTest {
     }
 
     @Test
+    fun encodesAndDecodesYoloModeDaemonPrefs() {
+        val setRaw = ProtocolCodec.encodeDaemonYoloModeSet(true)
+        val setObj = BiseoJson.parseToJsonElement(setRaw).jsonObject
+        assertEquals("daemon_prefs_set", setObj["type"]!!.jsonPrimitive.content)
+        assertTrue(setObj["yolo_mode"]!!.jsonPrimitive.boolean)
+        assertEquals(null, setObj["quiet_hours"])
+
+        val helloAck = ProtocolCodec.decodeServerFrame(
+            """{"v":1,"type":"hello_ack","session_id":"asess_3","server_version":"0.1.0","heartbeat_interval_sec":30,"daemon_prefs":{"quiet_hours":{"enabled":false,"start":"23:00","end":"07:30","mode":"digest","timezone":"Asia/Seoul","active_now":false},"yolo_mode":true}}""",
+        ) as IncomingServerFrame.HelloAck
+        assertEquals(true, helloAck.yoloMode)
+        assertFalse(helloAck.quietHours!!.enabled)
+
+        val prefs = ProtocolCodec.decodeServerFrame(
+            """{"v":1,"type":"daemon_prefs","quiet_hours":{"enabled":false,"start":"23:00","end":"07:30","mode":"digest","timezone":"Asia/Seoul","active_now":false},"yolo_mode":true,"ok":true,"error":""}""",
+        ) as IncomingServerFrame.DaemonPrefs
+        assertEquals(true, prefs.yoloMode)
+        assertTrue(prefs.ok)
+
+        val legacyPrefs = ProtocolCodec.decodeServerFrame(
+            """{"v":1,"type":"daemon_prefs","quiet_hours":{"enabled":false,"start":"23:00","end":"07:30","mode":"digest"},"ok":true,"error":""}""",
+        ) as IncomingServerFrame.DaemonPrefs
+        assertEquals(null, legacyPrefs.yoloMode)
+    }
+
+    @Test
     fun encodesAndDecodesDaemonQuietHoursAndSilentChatMessage() {
         val getRaw = ProtocolCodec.encodeDaemonPrefsGet()
         val getObj = BiseoJson.parseToJsonElement(getRaw).jsonObject

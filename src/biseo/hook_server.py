@@ -129,6 +129,7 @@ class HookServer:
         store: BiseoStore,
         get_active_turn: Callable[[str], ActiveTurnContext | None],
         is_kill_switch: Callable[[], bool],
+        is_yolo_mode: Callable[[], bool] | None = None,
         on_approval_request: ApprovalNotifier | None = None,
         on_approval_resolved: ApprovalResolvedNotifier | None = None,
         on_wait_start: WatchdogCallback | None = None,
@@ -139,6 +140,7 @@ class HookServer:
         self.store = store
         self.get_active_turn = get_active_turn
         self.is_kill_switch = is_kill_switch
+        self.is_yolo_mode = is_yolo_mode
         self.on_approval_request = on_approval_request
         self.on_approval_resolved = on_approval_resolved
         self.on_wait_start = on_wait_start
@@ -301,6 +303,7 @@ class HookServer:
             tool_args=tool_args,
             turn=turn,
             kill_switch=self.is_kill_switch(),
+            yolo_mode=self.is_yolo_mode() if self.is_yolo_mode is not None else False,
             cwd=cwd,
         )
 

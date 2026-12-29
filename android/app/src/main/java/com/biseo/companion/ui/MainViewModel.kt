@@ -246,6 +246,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun updateDaemonYoloMode(enabled: Boolean) {
+        app.bridgeCoordinator.updateDaemonYoloMode(enabled)
+    }
+
     fun refreshDaemonPrefs() {
         app.bridgeCoordinator.requestDaemonPrefs()
     }

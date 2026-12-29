@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.biseo.companion.bridge.BridgeRuntimeState
 import com.biseo.companion.bridge.ConnectionStatus
 import com.biseo.companion.bridge.DaemonQuietHoursState
+import com.biseo.companion.bridge.DaemonYoloModeState
 import com.biseo.companion.data.ActionPermissionKeys
 import com.biseo.companion.data.BridgeSettings
 import com.biseo.companion.protocol.QuietHoursModes
@@ -91,6 +93,7 @@ fun SettingsScreen(
     onOpenAppPermissions: () -> Unit,
     onToggleProactiveAlerts: (Boolean) -> Unit,
     onUpdateQuietHours: (enabled: Boolean, start: String, end: String, mode: String) -> Unit,
+    onUpdateYoloMode: (Boolean) -> Unit,
     onRefreshDaemonPrefs: () -> Unit,
     onUpdateSettings: ((BridgeSettings) -> BridgeSettings) -> Unit,
 ) {
@@ -107,9 +110,10 @@ fun SettingsScreen(
 
     val isConnected = bridgeState.status == ConnectionStatus.CONNECTED
     val quietHours = bridgeState.quietHours
+    val yoloMode = bridgeState.yoloMode
 
-    LaunchedEffect(isConnected, quietHours.synced) {
-        if (isConnected && !quietHours.synced) {
+    LaunchedEffect(isConnected) {
+        if (isConnected) {
             onRefreshDaemonPrefs()
         }
     }
@@ -160,6 +164,15 @@ fun SettingsScreen(
                         onUpdateQuietHours(quietHours.enabled, quietHours.start, quietHours.end, mode)
                     }
                 },
+            )
+        }
+
+        // 1b. Runtime YOLO mode (auto-approve all tool calls)
+        item {
+            YoloModeSection(
+                yoloMode = yoloMode,
+                isConnected = isConnected,
+                onToggleEnabled = onUpdateYoloMode,
             )
         }
 
@@ -417,6 +430,125 @@ private data class QuietBadgeStyle(
     val bgColor: Color,
     val borderColor: Color,
 )
+
+@Composable
+private fun YoloModeSection(
+    yoloMode: DaemonYoloModeState,
+    isConnected: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+) {
+    val c = BiseoThemeColors
+    val canEdit = isConnected && !yoloMode.saving
+
+    val badge = when {
+        !isConnected -> QuietBadgeStyle("데몬 미연결", c.textMuted, c.surfaceElevated, c.border)
+        yoloMode.saving -> QuietBadgeStyle("동기화 중…", c.amber, c.amberSoft, c.amberBorder)
+        !yoloMode.synced -> QuietBadgeStyle("불러오는 중", c.textSecondary, c.surfaceElevated, c.border)
+        yoloMode.enabled -> QuietBadgeStyle("YOLO ON", c.crimson, c.crimsonSoft, c.crimsonBorder)
+        else -> QuietBadgeStyle("꺼짐", c.textMuted, c.surfaceElevated, c.border)
+    }
+
+    BiseoSectionHeader(
+        title = "YOLO 모드 (무조건 승인)",
+        subtitle = "모든 도구 호출을 승인 대기 없이 자동 실행합니다",
+        trailing = {
+            BiseoBadge(
+                text = badge.text,
+                textColor = badge.textColor,
+                bgColor = badge.bgColor,
+                borderColor = badge.borderColor,
+            )
+        },
+    )
+    Spacer(Modifier.height(8.dp))
+    BiseoCard(contentPadding = 16.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (yoloMode.enabled) c.crimsonSoft else c.surfaceElevated)
+                            .border(
+                                1.dp,
+                                if (yoloMode.enabled) c.crimsonBorder else c.border,
+                                RoundedCornerShape(11.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FlashOn,
+                            contentDescription = null,
+                            tint = if (yoloMode.enabled) c.crimson else c.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "런타임 YOLO 모드",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textPrimary,
+                        )
+                        Text(
+                            text = if (yoloMode.synced) {
+                                "텔레그램 `/yolo on|off`와 실시간 동기화"
+                            } else if (isConnected) {
+                                "데몬 설정 동기화 중…"
+                            } else {
+                                "데몬 연결 시 현재 설정이 동기화됩니다"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.textSecondary,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                BiseoSwitch(
+                    checked = yoloMode.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    accentColor = c.crimson,
+                    enabled = canEdit,
+                )
+            }
+
+            HorizontalDivider(color = c.border)
+
+            Text(
+                text = if (yoloMode.enabled) {
+                    "⚠️ 켜짐: 비신뢰 이메일·알림 턴에서도 도구 호출이 승인 없이 즉시 실행됩니다. 민감 경로·훅 파일·트리아지 파이프·킬 스위치 차단은 그대로 유지됩니다."
+                } else {
+                    "켜면 도구 승인 요청을 모두 건너뛰고 자동 승인합니다. 킬 스위치(`/stop`)와 민감 경로 차단은 계속 적용됩니다."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (yoloMode.enabled) c.crimson else c.textSecondary,
+            )
+
+            if (yoloMode.lastError.isNotBlank()) {
+                Text(
+                    text = "⚠️ ${yoloMode.lastError}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.crimson,
+                )
+            } else if (!isConnected) {
+                Text(
+                    text = "데몬과 연결되어 있을 때 YOLO 모드를 실시간으로 토글할 수 있습니다.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textMuted,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun QuietHoursSection(

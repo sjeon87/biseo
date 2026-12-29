@@ -106,6 +106,149 @@ def test_policy_hybrid_rules(tmp_path: Path) -> None:
     )
 
 
+def test_policy_yolo_mode_auto_approves_all_except_hard_denials(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    ws = home / "workspace"
+    (ws / "memory").mkdir(parents=True)
+    engine = PolicyEngine(PolicyConfig(mode="hybrid"), home_dir=home, workspace_dir=ws)
+    untrusted = _turn(TrustLevel.UNTRUSTED, "email")
+    trusted = _turn(TrustLevel.TRUSTED)
+
+    # Tool calls that normally require approval: ask without YOLO, auto_approve with YOLO for any trust level.
+    for cmd in ("rm -rf /tmp/x", "python3 -c 'print(1)'"):
+        assert engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": cmd}, turn=untrusted, kill_switch=False).action == "ask"
+        decision = engine.evaluate(
+            lane="main",
+            tool_name="run_command",
+            tool_args={"CommandLine": cmd},
+            turn=untrusted,
+            kill_switch=False,
+            yolo_mode=True,
+        )
+        assert decision.action == "auto_approve"
+        assert "YOLO" in decision.reason
+
+    outside_file = str(tmp_path / "outside" / "x.txt")
+    assert engine.evaluate(lane="main", tool_name="write_file", tool_args={"Path": outside_file}, turn=untrusted, kill_switch=False).action == "ask"
+    assert (
+        engine.evaluate(
+            lane="main",
+            tool_name="write_file",
+            tool_args={"Path": outside_file},
+            turn=untrusted,
+            kill_switch=False,
+            yolo_mode=True,
+        ).action
+        == "auto_approve"
+    )
+    assert (
+        engine.evaluate(
+            lane="main",
+            tool_name="mcp__paseo__list_agents",
+            tool_args={},
+            turn=untrusted,
+            kill_switch=False,
+            yolo_mode=True,
+        ).action
+        == "auto_approve"
+    )
+
+    # Hard denials remain enforced in YOLO mode.
+    assert engine.evaluate(lane="triage", tool_name="read_file", tool_args={"Path": str(ws / "a.txt")}, turn=None, kill_switch=False, yolo_mode=True).action == "deny"
+    assert engine.evaluate(lane="main", tool_name="read_file", tool_args={"Path": str(home / ".env")}, turn=trusted, kill_switch=False, yolo_mode=True).action == "deny"
+    assert engine.evaluate(lane="main", tool_name="run_command", tool_args={"CommandLine": f"cat {home}/.env"}, turn=trusted, kill_switch=False, yolo_mode=True).action == "deny"
+    assert (
+        engine.evaluate(
+            lane="main",
+            tool_name="write_file",
+            tool_args={"Path": str(ws / "memory" / "MEMORY.md")},
+            turn=trusted,
+            kill_switch=True,
+            yolo_mode=True,
+        ).action
+        == "deny"
+    )
+    hook_file = str(ws / ".agents" / "hooks" / "pre_tool.py")
+    assert (
+        engine.evaluate(
+            lane="main",
+            tool_name="write_file",
+            tool_args={"Path": hook_file},
+            turn=trusted,
+            kill_switch=False,
+            yolo_mode=True,
+        ).action
+        == "deny"
+    )
+
+
+def test_hook_server_yolo_mode_skips_approval_prompt(tmp_path: Path) -> None:
+    async def _run() -> None:
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
+        main_ws, _, _ = ensure_workspaces(cfg)
+        store = BiseoStore(cfg.db_path)
+        policy = PolicyEngine(cfg.policy, home_dir=cfg.home_dir, workspace_dir=main_ws)
+        prompted: list[ApprovalRequest] = []
+        yolo = {"on": True}
+        kill = {"on": False}
+
+        async def _on_req(req: ApprovalRequest) -> None:
+            prompted.append(req)
+
+        hook_server = HookServer(
+            socket_path=cfg.socket_path,
+            policy=policy,
+            store=store,
+            get_active_turn=lambda lane: _turn(TrustLevel.UNTRUSTED, "email"),
+            is_kill_switch=lambda: kill["on"],
+            is_yolo_mode=lambda: yolo["on"],
+            on_approval_request=_on_req,
+        )
+        try:
+            res = await hook_server.evaluate_and_approve(
+                "main",
+                "run_command",
+                {"CommandLine": "python3 -c 'print(1)'"},
+            )
+            assert res["decision"] == "auto_approve"
+            assert "YOLO" in res["reason"]
+            assert prompted == []
+            assert hook_server.pending_requests == []
+
+            # Turning YOLO off restores the normal approval prompt path.
+            yolo["on"] = False
+
+            async def _approve_later(req: ApprovalRequest) -> None:
+                prompted.append(req)
+                hook_server.resolve_approval(req.id, approved=True, reason="test")
+
+            hook_server.on_approval_request = _approve_later
+            res_off = await hook_server.evaluate_and_approve(
+                "main",
+                "run_command",
+                {"CommandLine": "python3 -c 'print(1)'"},
+            )
+            assert res_off["decision"] == "auto_approve"
+            assert len(prompted) == 1
+            assert "YOLO" not in res_off["reason"]
+            prompted.clear()
+
+            # Kill switch remains a hard deny even with YOLO on.
+            yolo["on"] = True
+            kill["on"] = True
+            res_ks = await hook_server.evaluate_and_approve(
+                "main",
+                "run_command",
+                {"CommandLine": "python3 -c 'print(1)'"},
+            )
+            assert res_ks["decision"] == "deny"
+            assert prompted == []
+        finally:
+            store.close()
+
+    asyncio.run(_run())
+
+
 def test_secret_redaction() -> None:
     text = "token=123456789:ABCdefGHIjklMNOpqrSTUvwxYZ012345678 and Bearer superSecretTokenValue1234567890"
     redacted, labels = redact_secrets(text)

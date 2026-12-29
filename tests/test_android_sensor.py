@@ -1224,6 +1224,114 @@ def test_android_daemon_prefs_sync_broadcast_and_silent_chat_replay(tmp_path: Pa
     asyncio.run(_run())
 
 
+def test_android_daemon_prefs_yolo_mode_toggle_broadcast_and_validation(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TEST_ANDROID_TOKEN", "yolo-secret-token")
+
+    async def _run() -> None:
+        cfg = BiseoConfig(home_dir=tmp_path / "biseo")
+        cfg.telegram.enabled = False
+        cfg.android.enabled = True
+        cfg.android.host = "127.0.0.1"
+        cfg.android.port = 0
+        cfg.android.token_env = "TEST_ANDROID_TOKEN"
+        cfg.android.require_auth = True
+
+        daemon = BiseoDaemon(cfg)
+        await daemon.android_sensor.start(daemon.emit)
+        try:
+            ws1 = await connect_websocket(
+                "127.0.0.1",
+                daemon.android_sensor.bound_port,
+                "/ws",
+                headers={"Authorization": "Bearer yolo-secret-token"},
+            )
+            ws2 = await connect_websocket(
+                "127.0.0.1",
+                daemon.android_sensor.bound_port,
+                "/ws",
+                headers={"Authorization": "Bearer yolo-secret-token"},
+            )
+            try:
+                # 1. hello_ack carries yolo_mode (default OFF)
+                await ws1.send_json(_hello_payload("dev-1", "Phone One"))
+                ack1 = await ws1.recv_json(timeout=5.0)
+                assert ack1["type"] == "hello_ack"
+                assert ack1["daemon_prefs"]["yolo_mode"] is False
+                await ws2.send_json(_hello_payload("dev-2", "Phone Two"))
+                ack2 = await ws2.recv_json(timeout=5.0)
+                assert ack2["type"] == "hello_ack"
+                assert ack2["daemon_prefs"]["yolo_mode"] is False
+
+                # 2. Partial yolo_mode-only update persists and broadcasts to all clients
+                await ws1.send_json({"v": 1, "type": "daemon_prefs_set", "yolo_mode": True})
+                upd1 = await ws1.recv_json(timeout=5.0)
+                upd2 = await ws2.recv_json(timeout=5.0)
+                for upd in (upd1, upd2):
+                    assert upd["type"] == "daemon_prefs"
+                    assert upd["ok"] is True
+                    assert upd["yolo_mode"] is True
+                    assert "quiet_hours" in upd
+                assert daemon.is_yolo_mode() is True
+                assert daemon.hook_server.is_yolo_mode() is True
+                assert daemon.store.get_kv("daemon:yolo_mode") == "1"
+
+                # 3. quiet_hours-only update preserves yolo_mode=True
+                await ws1.send_json(
+                    {
+                        "v": 1,
+                        "type": "daemon_prefs_set",
+                        "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00", "mode": "digest"},
+                    }
+                )
+                upd1 = await ws1.recv_json(timeout=5.0)
+                _ = await ws2.recv_json(timeout=5.0)
+                assert upd1["ok"] is True
+                assert upd1["yolo_mode"] is True
+                assert upd1["quiet_hours"]["enabled"] is True
+
+                # 4. Empty daemon_prefs_set rejected, current prefs preserved
+                await ws1.send_json({"v": 1, "type": "daemon_prefs_set"})
+                err = await ws1.recv_json(timeout=5.0)
+                assert err["type"] == "daemon_prefs"
+                assert err["ok"] is False
+                assert err["error"]
+                assert err["yolo_mode"] is True
+
+                # 4b. Non-boolean yolo_mode rejected, current prefs preserved
+                await ws1.send_json({"v": 1, "type": "daemon_prefs_set", "yolo_mode": "yes"})
+                err_bad = await ws1.recv_json(timeout=5.0)
+                assert err_bad["type"] == "daemon_prefs"
+                assert err_bad["ok"] is False
+                assert "boolean" in err_bad["error"]
+                assert err_bad["yolo_mode"] is True
+                assert daemon.is_yolo_mode() is True
+
+                # 5. daemon_prefs_get returns current yolo_mode + quiet hours
+                await ws1.send_json({"v": 1, "type": "daemon_prefs_get"})
+                cur = await ws1.recv_json(timeout=5.0)
+                assert cur["type"] == "daemon_prefs"
+                assert cur["yolo_mode"] is True
+                assert cur["quiet_hours"]["enabled"] is True
+
+                # 6. Telegram /yolo off broadcasts yolo_mode=False to connected Android clients
+                reply = await daemon.handle_telegram_command("c1", "/yolo", "off")
+                assert reply and "YOLO 모드 OFF" in reply
+                assert daemon.is_yolo_mode() is False
+                for ws in (ws1, ws2):
+                    frame = await ws.recv_json(timeout=5.0)
+                    assert frame["type"] == "daemon_prefs"
+                    assert frame["ok"] is True
+                    assert frame["yolo_mode"] is False
+            finally:
+                await ws1.close()
+                await ws2.close()
+        finally:
+            await daemon.android_sensor.stop()
+            daemon.store.close()
+
+    asyncio.run(_run())
+
+
 def test_android_approval_frame_exposes_exact_call_always_allow(tmp_path: Path) -> None:
     """Android approval_request frame always advertises the always-allow option, including exact-call fallbacks."""
     from biseo.types import ApprovalRequest

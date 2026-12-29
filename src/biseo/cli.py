@@ -104,6 +104,7 @@ def _cmd_status(cfg: BiseoConfig) -> int:
         triage_be = cfg.agy.resolved_backend("triage")
         conv_id = store.get_kv(cfg.conv_kv_key(main_be, "main")) or "(none)"
         kill = store.get_kv("daemon:kill_switch") == "1"
+        yolo = store.get_kv("daemon:yolo_mode") == "1"
         scheds = store.list_schedules(include_disabled=False)
         digests = store.count_unflushed_digest()
         audits = store.recent_audits(limit=8)
@@ -114,7 +115,7 @@ def _cmd_status(cfg: BiseoConfig) -> int:
         print(f"Home        : {cfg.home_dir}")
         print(f"Workspace   : {cfg.resolved_workspace}")
         print(f"Main pipe   : {main_be}:{main_model} (triage={triage_desc})")
-        print(f"Policy mode : {cfg.policy.mode} | kill_switch={'ON' if kill else 'OFF'}")
+        print(f"Policy mode : {cfg.policy.mode} | kill_switch={'ON' if kill else 'OFF'} | yolo={'ON' if yolo else 'OFF'}")
         print(f"Saved conv  : {conv_id}")
         print(f"Schedules   : {len(scheds)} active | Digest buffer: {digests}")
         if audits:
@@ -160,6 +161,7 @@ async def _run_ask(
         store=store,
         get_active_turn=lambda ln: active.get(ln),
         is_kill_switch=lambda: False,
+        is_yolo_mode=lambda: store.get_kv("daemon:yolo_mode") == "1",
     )
     ws = triage_ws if lane == "triage" else main_ws
     backend = (backend_override or cfg.agy.resolved_backend(lane)).strip().lower()
@@ -628,6 +630,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_alw_rm.add_argument("rule_id")
     alw_sub.add_parser("clear", help="Clear all saved allowlist rules")
 
+    p_yolo = sub.add_parser("yolo", help="Toggle runtime YOLO mode (auto-approve all tool calls)")
+    p_yolo.add_argument("state", nargs="?", choices=["on", "off", "status"], default="status")
+
     return p
 
 
@@ -662,6 +667,26 @@ def _cmd_allowlist(cfg: BiseoConfig, args: argparse.Namespace) -> int:
         store.close()
 
 
+def _cmd_yolo(cfg: BiseoConfig, args: argparse.Namespace) -> int:
+    store = BiseoStore(cfg.db_path)
+    try:
+        state = str(getattr(args, "state", "status") or "status").lower()
+        if state == "status":
+            current = store.get_kv("daemon:yolo_mode") == "1"
+            print(f"YOLO mode: {'ON' if current else 'OFF'}")
+            return 0
+        active = state == "on"
+        store.set_kv("daemon:yolo_mode", "1" if active else "0")
+        store.audit("daemon.yolo_mode", "cli", f"YOLO mode {'enabled' if active else 'disabled'}")
+        print(
+            f"YOLO mode {'enabled' if active else 'disabled'} "
+            "(takes effect immediately; sensitive paths, protected hook paths, triage lane, and kill switch still deny)."
+        )
+        return 0
+    finally:
+        store.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -690,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_service(cfg, args)
     if args.command == "allowlist":
         return _cmd_allowlist(cfg, args)
+    if args.command == "yolo":
+        return _cmd_yolo(cfg, args)
     return 0
 
 

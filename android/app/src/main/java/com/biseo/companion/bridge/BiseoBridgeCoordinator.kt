@@ -469,6 +469,42 @@ class BiseoBridgeCoordinator(
         return sent
     }
 
+    fun updateDaemonYoloMode(enabled: Boolean): Boolean {
+        val ws = activeSocket
+        if (ws == null || !handshakeComplete) {
+            _state.update {
+                it.copy(
+                    yoloMode = it.yoloMode.copy(
+                        saving = false,
+                        lastError = "데몬과 연결되어 있지 않아 설정을 변경할 수 없습니다.",
+                    ),
+                )
+            }
+            return false
+        }
+        _state.update {
+            it.copy(
+                yoloMode = it.yoloMode.copy(
+                    enabled = enabled,
+                    saving = true,
+                    lastError = "",
+                ),
+            )
+        }
+        val sent = ws.send(ProtocolCodec.encodeDaemonYoloModeSet(enabled))
+        if (!sent) {
+            _state.update {
+                it.copy(
+                    yoloMode = it.yoloMode.copy(
+                        saving = false,
+                        lastError = "데몬으로 YOLO 모드 설정을 전송하지 못했습니다.",
+                    ),
+                )
+            }
+        }
+        return sent
+    }
+
     fun pushContext(snapshot: DeviceContextSnapshot) {
         val ws = activeSocket ?: return
         if (!handshakeComplete) return
@@ -614,6 +650,14 @@ class BiseoBridgeCoordinator(
                             lastError = "",
                         )
                     } ?: cur.quietHours.copy(saving = false)
+                    val nextYolo = frame.yoloMode?.let { enabled ->
+                        DaemonYoloModeState(
+                            synced = true,
+                            enabled = enabled,
+                            saving = false,
+                            lastError = "",
+                        )
+                    } ?: cur.yoloMode.copy(saving = false)
                     cur.copy(
                         status = ConnectionStatus.CONNECTED,
                         sessionId = frame.sessionId,
@@ -623,6 +667,7 @@ class BiseoBridgeCoordinator(
                         lastChatSyncRequestedAtMs = now,
                         reconnectAttempt = 0,
                         quietHours = nextQh,
+                        yoloMode = nextYolo,
                     )
                 }
                 startHeartbeat(webSocket, frame.heartbeatIntervalSec.coerceIn(10, 120))
@@ -662,7 +707,21 @@ class BiseoBridgeCoordinator(
                             lastError = if (frame.ok) "" else frame.error.ifBlank { "설정 반영 실패" },
                         )
                     }
-                    cur.copy(quietHours = nextQh)
+                    val yoloError = if (frame.ok) "" else frame.error.ifBlank { "설정 반영 실패" }
+                    val nextYolo = if (frame.yoloMode != null) {
+                        DaemonYoloModeState(
+                            synced = true,
+                            enabled = frame.yoloMode,
+                            saving = false,
+                            lastError = yoloError,
+                        )
+                    } else {
+                        cur.yoloMode.copy(
+                            saving = false,
+                            lastError = yoloError,
+                        )
+                    }
+                    cur.copy(quietHours = nextQh, yoloMode = nextYolo)
                 }
             }
 

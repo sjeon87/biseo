@@ -125,10 +125,12 @@ sealed interface IncomingServerFrame {
         val serverVersion: String,
         val heartbeatIntervalSec: Int,
         val quietHours: QuietHoursPrefs? = null,
+        val yoloMode: Boolean? = null,
     ) : IncomingServerFrame
 
     data class DaemonPrefs(
         val quietHours: QuietHoursPrefs? = null,
+        val yoloMode: Boolean? = null,
         val ok: Boolean = true,
         val error: String = "",
     ) : IncomingServerFrame
@@ -390,6 +392,12 @@ object ProtocolCodec {
         )
     }.toString()
 
+    fun encodeDaemonYoloModeSet(enabled: Boolean): String = buildJsonObject {
+        put("v", ProtocolConstants.VERSION)
+        put("type", "daemon_prefs_set")
+        put("yolo_mode", enabled)
+    }.toString()
+
     fun encodeApprovalDecision(approvalId: String, approved: Boolean, always: Boolean = false): String = buildJsonObject {
         put("v", ProtocolConstants.VERSION)
         put("type", "approval_decision")
@@ -438,11 +446,13 @@ object ProtocolCodec {
                     serverVersion = obj["server_version"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     heartbeatIntervalSec = obj["heartbeat_interval_sec"]?.jsonPrimitive?.intOrNull ?: 30,
                     quietHours = parseQuietHours(qhObj),
+                    yoloMode = prefsObj?.get("yolo_mode")?.jsonPrimitive?.booleanOrNull,
                 )
             }
 
             "daemon_prefs" -> IncomingServerFrame.DaemonPrefs(
                 quietHours = parseQuietHours(obj["quiet_hours"] as? JsonObject),
+                yoloMode = obj["yolo_mode"]?.jsonPrimitive?.booleanOrNull,
                 ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: true,
                 error = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             )

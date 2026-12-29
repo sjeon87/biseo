@@ -57,6 +57,28 @@ def test_daemon_telegram_remote_commands(tmp_path: Path) -> None:
             r_tri_on = await daemon.handle_telegram_command("c1", "/triage", "on")
             assert r_tri_on and daemon.router.triage_enabled is True
 
+            r_yolo_show = await daemon.handle_telegram_command("c1", "/yolo", "")
+            assert r_yolo_show and "YOLO 모드: OFF" in r_yolo_show
+            assert daemon.is_yolo_mode() is False
+
+            r_yolo_on = await daemon.handle_telegram_command("c1", "/yolo", "on")
+            assert r_yolo_on and "YOLO 모드 ON" in r_yolo_on
+            assert daemon.is_yolo_mode() is True
+            assert daemon.store.get_kv("daemon:yolo_mode") == "1"
+            assert daemon._get_daemon_prefs()["yolo_mode"] is True
+            assert daemon.hook_server.is_yolo_mode() is True
+            assert "YOLO: ⚡ ON" in daemon.format_status()
+
+            r_yolo_bad = await daemon.handle_telegram_command("c1", "/yolo", "maybe")
+            assert r_yolo_bad and "사용법" in r_yolo_bad
+            assert daemon.is_yolo_mode() is True
+
+            r_yolo_off = await daemon.handle_telegram_command("c1", "/yolo", "off")
+            assert r_yolo_off and "YOLO 모드 OFF" in r_yolo_off
+            assert daemon.is_yolo_mode() is False
+            assert daemon.store.get_kv("daemon:yolo_mode") == "0"
+            assert "YOLO: OFF" in daemon.format_status()
+
             r_quiet_show = await daemon.handle_telegram_command("c1", "/quiet", "")
             assert r_quiet_show and "방해 금지 시간" in r_quiet_show
 
@@ -79,6 +101,24 @@ def test_daemon_telegram_remote_commands(tmp_path: Path) -> None:
             daemon.store.close()
 
     asyncio.run(_run())
+
+
+def test_cli_yolo_toggle_and_status(tmp_path: Path, capsys) -> None:
+    home = tmp_path / "biseo"
+    assert cli_main(["--home", str(home), "yolo", "status"]) == 0
+    assert "YOLO mode: OFF" in capsys.readouterr().out
+
+    assert cli_main(["--home", str(home), "yolo", "on"]) == 0
+    out = capsys.readouterr().out
+    assert "enabled" in out
+
+    assert cli_main(["--home", str(home), "status"]) == 0
+    assert "yolo=ON" in capsys.readouterr().out
+
+    assert cli_main(["--home", str(home), "yolo", "off"]) == 0
+    capsys.readouterr()
+    assert cli_main(["--home", str(home), "yolo", "status"]) == 0
+    assert "YOLO mode: OFF" in capsys.readouterr().out
 
 
 def test_launchd_plist_and_cli_init_schedule(tmp_path: Path) -> None:

@@ -40,6 +40,7 @@ HELP_TEXT = """🤖 Biseo 원격 제어 명령
 • /model [slug] — 메인 파이프 모델 조회 또는 즉시 변경
 • /backend [agy|claude|codex] — 메인 파이프 백엔드 조회 또는 즉시 전환
 • /triage [on|off] — 경량 트리아지 파이프 켜기/끄기
+• /yolo [on|off] — YOLO 모드 (모든 도구 호출 무조건 승인, 민감 경로·킬 스위치는 유지)
 • /quiet [on|off|HH:MM-HH:MM|digest|silent] — 방해 금지 시간 조회·변경
 • /schedule — 등록된 예약 작업 목록
 • /digest — 누적된 다이제스트 브리핑 즉시 실행
@@ -78,6 +79,7 @@ class BiseoDaemon:
             store=self.store,
             get_active_turn=self._get_active_turn,
             is_kill_switch=self.is_kill_switch,
+            is_yolo_mode=self.is_yolo_mode,
             on_approval_request=self._on_approval_request,
             on_approval_resolved=self._on_approval_resolved,
             on_wait_start=self._on_wait_start,
@@ -146,8 +148,17 @@ class BiseoDaemon:
     def set_kill_switch(self, active: bool) -> None:
         self.store.set_kv("daemon:kill_switch", "1" if active else "0")
 
+    def is_yolo_mode(self) -> bool:
+        return self.store.get_kv("daemon:yolo_mode") == "1"
+
+    def set_yolo_mode(self, active: bool) -> None:
+        self.store.set_kv("daemon:yolo_mode", "1" if active else "0")
+
     def _get_daemon_prefs(self) -> dict[str, Any]:
-        return {"quiet_hours": self.router.quiet_hours_dict()}
+        return {
+            "quiet_hours": self.router.quiet_hours_dict(),
+            "yolo_mode": self.is_yolo_mode(),
+        }
 
     async def _handle_android_daemon_prefs_update(
         self,
@@ -155,24 +166,39 @@ class BiseoDaemon:
         payload: dict[str, Any],
     ) -> dict[str, Any]:
         qh = payload.get("quiet_hours")
-        if not isinstance(qh, dict):
-            raise ValueError("quiet_hours 설정 객체가 필요합니다.")
-        updated = self.router.update_quiet_hours(
-            enabled=bool(qh["enabled"]) if "enabled" in qh and qh["enabled"] is not None else None,
-            start=str(qh["start"]) if "start" in qh and qh["start"] is not None else None,
-            end=str(qh["end"]) if "end" in qh and qh["end"] is not None else None,
-            mode=str(qh["mode"]) if "mode" in qh and qh["mode"] is not None else None,
-            actor=f"android:{device_id}",
-        )
-        log.info(
-            "Updated quiet hours from Android (%s): enabled=%s %s-%s mode=%s",
-            device_id,
-            updated["enabled"],
-            updated["start"],
-            updated["end"],
-            updated["mode"],
-        )
-        return {"quiet_hours": updated}
+        has_quiet_hours = isinstance(qh, dict)
+        raw_yolo = payload.get("yolo_mode")
+        has_yolo_mode = raw_yolo is not None
+        if not has_quiet_hours and not has_yolo_mode:
+            raise ValueError("quiet_hours 또는 yolo_mode 설정이 필요합니다.")
+        if has_yolo_mode and not isinstance(raw_yolo, bool):
+            raise ValueError("yolo_mode는 boolean 값이어야 합니다.")
+        if has_quiet_hours:
+            updated = self.router.update_quiet_hours(
+                enabled=bool(qh["enabled"]) if "enabled" in qh and qh["enabled"] is not None else None,
+                start=str(qh["start"]) if "start" in qh and qh["start"] is not None else None,
+                end=str(qh["end"]) if "end" in qh and qh["end"] is not None else None,
+                mode=str(qh["mode"]) if "mode" in qh and qh["mode"] is not None else None,
+                actor=f"android:{device_id}",
+            )
+            log.info(
+                "Updated quiet hours from Android (%s): enabled=%s %s-%s mode=%s",
+                device_id,
+                updated["enabled"],
+                updated["start"],
+                updated["end"],
+                updated["mode"],
+            )
+        if has_yolo_mode:
+            yolo_enabled = bool(raw_yolo)
+            self.set_yolo_mode(yolo_enabled)
+            self.store.audit(
+                "daemon.yolo_mode",
+                f"android:{device_id}",
+                f"YOLO mode {'enabled' if yolo_enabled else 'disabled'}",
+            )
+            log.info("Updated YOLO mode from Android (%s): enabled=%s", device_id, yolo_enabled)
+        return self._get_daemon_prefs()
 
     def _get_active_turn(self, lane: str) -> ActiveTurnContext | None:
         if lane == "triage" and self.triage_pipe is not None:
@@ -484,6 +510,28 @@ class BiseoDaemon:
             state = "ON" if self.router.triage_enabled else "OFF"
             return f"트리아지 상태: {state} (`/triage on` 또는 `/triage off`)"
 
+        if cmd == "/yolo":
+            low = arg.strip().lower()
+            if low in ("on", "enable", "enabled", "켜기"):
+                self.set_yolo_mode(True)
+                self.store.audit("daemon.yolo_mode", "command", "YOLO mode enabled")
+                if self.cfg.android.enabled:
+                    await self.android_sensor.broadcast_daemon_prefs(self._get_daemon_prefs())
+                return (
+                    "⚡ YOLO 모드 ON — 모든 도구 호출이 승인 없이 자동 실행됩니다.\n"
+                    "(민감 경로·훅 경로·트리아지 파이프·킬 스위치 차단은 그대로 유지됩니다)"
+                )
+            if low in ("off", "disable", "disabled", "끄기"):
+                self.set_yolo_mode(False)
+                self.store.audit("daemon.yolo_mode", "command", "YOLO mode disabled")
+                if self.cfg.android.enabled:
+                    await self.android_sensor.broadcast_daemon_prefs(self._get_daemon_prefs())
+                return "🛡 YOLO 모드 OFF — 도구 호출이 다시 승인 정책을 따릅니다."
+            if low:
+                return "사용법: `/yolo on` 또는 `/yolo off`"
+            state = "ON" if self.is_yolo_mode() else "OFF"
+            return f"⚡ YOLO 모드: {state} (`/yolo on` 또는 `/yolo off`)"
+
         if cmd == "/quiet":
             return await self._handle_quiet_command(arg)
 
@@ -711,7 +759,7 @@ class BiseoDaemon:
             return f"⚠️ 방해 금지 시간 설정 오류: {exc}"
 
         if self.cfg.android.enabled:
-            await self.android_sensor.broadcast_daemon_prefs({"quiet_hours": updated})
+            await self.android_sensor.broadcast_daemon_prefs(self._get_daemon_prefs())
 
         active_txt = " (현재 적용 중)" if updated["active_now"] else ""
         return (
@@ -764,7 +812,7 @@ class BiseoDaemon:
 
         lines = [
             f"⚡ Biseo 상태 (가동 {h}h {m}m {s}s)",
-            f"• 킬 스위치: {'🛑 ON' if self.is_kill_switch() else '🟢 OFF'} | 정책: {self.cfg.policy.mode}",
+            f"• 킬 스위치: {'🛑 ON' if self.is_kill_switch() else '🟢 OFF'} | 정책: {self.cfg.policy.mode} | YOLO: {'⚡ ON' if self.is_yolo_mode() else 'OFF'}",
             f"• Main 파이프: {'실행중' if ms['running'] else '대기'} ({ms['backend']}/{ms['model']}, turns={ms['turns_in_session']}, cache_read={ms['cumulative_cache_read_tokens']:,}, conv={(ms['conversation_id'] or '-')[:8]})",
         ]
         if ts:

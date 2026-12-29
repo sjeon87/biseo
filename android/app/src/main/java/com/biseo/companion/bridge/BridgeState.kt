@@ -28,6 +28,13 @@ data class DaemonQuietHoursState(
     val lastError: String = "",
 )
 
+data class DaemonYoloModeState(
+    val synced: Boolean = false,
+    val enabled: Boolean = false,
+    val saving: Boolean = false,
+    val lastError: String = "",
+)
+
 data class BridgeRuntimeState(
     val status: ConnectionStatus = ConnectionStatus.STOPPED,
     val sessionId: String = "",
@@ -40,4 +47,5 @@ data class BridgeRuntimeState(
     val accessibilityConnected: Boolean = false,
     val typing: TypingIndicatorState = TypingIndicatorState(),
     val quietHours: DaemonQuietHoursState = DaemonQuietHoursState(),
+    val yoloMode: DaemonYoloModeState = DaemonYoloModeState(),
 )

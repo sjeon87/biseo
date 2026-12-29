@@ -236,6 +236,7 @@ private fun BiseoCompanionRoot(
                     onOpenAppPermissions = { selectedTab = MainTab.APPS },
                     onToggleProactiveAlerts = vm::setReceiveProactiveAlerts,
                     onUpdateQuietHours = vm::updateDaemonQuietHours,
+                    onUpdateYoloMode = vm::updateDaemonYoloMode,
                     onRefreshDaemonPrefs = vm::refreshDaemonPrefs,
                     onUpdateSettings = { transform -> vm.updateSettings(transform) },
                 )

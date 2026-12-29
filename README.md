@@ -61,6 +61,7 @@ Your signed-in **Google Antigravity CLI (`agy`)** directly owns all tools, skill
 | Any write/external tool while kill switch (`/stop`) is active | **Denied** |
 | Trusted turns (Telegram / schedule / calendar) writing `workspace/memory/` or configured `allow_write_dirs`, or running `biseo schedule` | **Auto-approved** |
 | Untrusted turns (email / webhook) invoking any write/shell/MCP/schedule tool, or general shell/external mutations | **Telegram inline button approval** (waits for approval or rejection; no timeout) |
+| Runtime **YOLO mode** (`/yolo on`, Android Settings toggle, `biseo yolo on`) | **Auto-approved** for every tool call that would otherwise ask (triage lane, sensitive paths, protected hook paths, and the kill switch still deny) |
 
 Every inline approval request includes an **Always allow** option. Calls that can be safely scoped (shell prefix, compound command, file directory, MCP tool, Android action) save that scoped rule; calls where no safe scoped rule exists (inline interpreters, dangerous flags, unparseable commands, etc.) save an `exact_call` rule that matches only the identical tool input and working directory.
 
@@ -175,6 +176,7 @@ Handled immediately by the daemon without waiting on an active `agy` turn:
 - `/model [slug]`: Inspect or hot-switch the main pipe model while keeping the current conversation (e.g. `/model gemini-4-neon-medium`)
 - `/backend [agy|claude|codex|openrouter]`: Inspect or hot-switch the main pipe backend live (preserves each backend's own conversation ID)
 - `/triage [on|off]`: Toggle the lightweight triage pipe live
+- `/yolo [on|off]`: Toggle runtime YOLO mode (auto-approve all tool calls; hard denials still apply). Also toggleable from the Android app Settings screen (`yolo_mode` in `daemon_prefs`) or with `biseo yolo on|off|status`
 - `/schedule`: List active scheduled jobs
 - `/digest`: Immediately run a briefing over buffered digest items
 - `/android [status|notifs]`: Inspect connected Android devices, live status, and active notifications
