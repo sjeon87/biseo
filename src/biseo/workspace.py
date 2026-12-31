@@ -147,7 +147,7 @@ _INITIAL_MEMORY_STRIPPED = INITIAL_MEMORY_MD.strip()
 _INITIAL_ACTIVE_STRIPPED = INITIAL_ACTIVE_MD.strip()
 
 
-def load_triage_memory_text(workspace_dir: Path, max_bytes: int = 8_000) -> str:
+def load_triage_memory_text(workspace_dir: Path, max_bytes: int = 24_000) -> str:
     """Read user-authored MEMORY.md / ACTIVE.md rules for triage, omitting untouched templates."""
     parts: list[str] = []
     for label, rel, placeholder in (
