@@ -216,7 +216,7 @@ class EmailSensorConfig:
     poll_interval_seconds: float = 60.0
     idle_refresh_seconds: float = 900.0
     vip_senders: list[str] = field(default_factory=list)
-    ignore_senders: list[str] = field(default_factory=lambda: ["*noreply*", "*no-reply*", "*mailer-daemon*"])
+    ignore_senders: list[str] = field(default_factory=list)
     max_body_chars: int = 2500
 
     def password(self) -> str:
@@ -510,7 +510,7 @@ folder = "INBOX"
 use_idle = true                 # IMAP IDLE 실시간 푸시 (미지원 서버는 자동 폴링 폴백)
 poll_interval_seconds = 60.0
 vip_senders = []
-ignore_senders = ["*noreply*", "*no-reply*", "*mailer-daemon*"]
+ignore_senders = []
 
 [calendar]
 enabled = false
